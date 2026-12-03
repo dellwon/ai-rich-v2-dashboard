@@ -1,0 +1,36 @@
+# Personal brokerage / financial data (NEVER commit or deploy)
+/*.csv
+/*.xlsx
+/*.xls
+*.csv
+*.xlsx
+/Screenshot_*
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*serviceAccount*.json
+*credentials*.json
+*firebase-adminsdk*.json
+*.tsbuildinfo
+firebase-debug*.log
+firestore-debug*.log
+ui-debug*.log
+
+# Node & Frontend
+node_modules/
+web/dist/
+web/.vite/
+.firebase/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# OS / IDE
+.DS_Store
+Thumbs.db

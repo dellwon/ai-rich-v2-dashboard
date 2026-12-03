@@ -1,0 +1,127 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — RichSheet v2 (ai-rich-v2-dashboard)
+// ===============================================================
+//
+// Access Model:
+//   Single-owner personal financial stock screener web app.
+//   Only an authenticated user with verified email 'dellwon@gmail.com'
+//   may access application data from the client SDK.
+//   Backend Python Admin SDK (GitHub Actions / service account)
+//   bypasses security rules for writing screener pipeline outputs.
+//
+// Collection: screener_runs
+// Document ID: {runId} (YYYY-MM-DD, e.g., '2026-12-03')
+// Access: Owner read-only; client writes denied (backend Admin SDK only).
+//
+// Subcollection: screener_runs/{runId}/charts
+// Document ID: {ticker} (e.g., 'AAPL', '005930.KS')
+// Access: Owner read-only; client writes denied (backend Admin SDK only).
+//
+// Collection: user_settings
+// Document ID: {uid} (Firebase Auth UID of the owner)
+// Access: Owner read, create, update (own UID only); delete denied.
+// Fields (all required, no extraneous fields allowed):
+//   - totalEquityKrw: number (int | float, required, 1000000 <= value <= 100000000000)
+//   - riskPct: number (int | float, required, 0.001 <= value <= 0.05)
+//   - maxPosPct: number (int | float, required, 0.01 <= value <= 0.50)
+//   - theme: string (required, enum: 'dark' | 'light')
+//   - updatedAt: timestamp (required, must equal request.time / serverTimestamp())
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is from an authenticated user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user is the verified application owner
+    function isAuthorizedOwner() {
+      return isAuthenticated() &&
+             request.auth.token.email == 'dellwon@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    // Check if the authenticated owner matches the target user document ID
+    function isOwner(uid) {
+      return isAuthorizedOwner() && request.auth.uid == uid;
+    }
+
+    // Check that the incoming document contains only allowed keys
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Check that the incoming document contains all required keys
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Check that a value is a numeric type (int or float) within inclusive bounds
+    function isValidNumberInRange(val, minVal, maxVal) {
+      return (val is int || val is float) &&
+             val >= minVal &&
+             val <= maxVal;
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidUserSettings(data) {
+      let allowedFields = [
+        'totalEquityKrw',
+        'riskPct',
+        'maxPosPct',
+        'theme',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(allowedFields) &&
+             isValidNumberInRange(data.totalEquityKrw, 1000000, 100000000000) &&
+             isValidNumberInRange(data.riskPct, 0.001, 0.05) &&
+             isValidNumberInRange(data.maxPosPct, 0.01, 0.50) &&
+             data.theme is string &&
+             data.theme in ['dark', 'light'] &&
+             data.updatedAt is timestamp &&
+             data.updatedAt == request.time;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Screener runs: populated exclusively by backend Admin SDK
+    match /screener_runs/{runId} {
+      allow read: if isAuthorizedOwner();
+      allow write: if false;
+
+      // Per-ticker chart series: populated exclusively by backend Admin SDK
+      match /charts/{ticker} {
+        allow read: if isAuthorizedOwner();
+        allow write: if false;
+      }
+    }
+
+    // Owner personal risk & UI settings
+    match /user_settings/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidUserSettings(request.resource.data);
+      allow update: if isOwner(uid) && isValidUserSettings(request.resource.data);
+      allow delete: if false;
+    }
+
+    // Default deny all other collections and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
