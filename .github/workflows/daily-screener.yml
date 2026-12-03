@@ -25,7 +25,7 @@ jobs:
         run: pip install -r screener/requirements.txt
 
       - name: Run unit tests
-        run: pytest screener/tests -v
+        run: python -m pytest screener/tests -v
 
       - name: Run RichSheet v2 Screener & Publish to Firestore
         env:
