@@ -1,6 +1,6 @@
-import { ArrowUpRight, Eye, TrendingUp, Star, ArrowUpDown } from "lucide-react";
+import { ArrowUpRight, Eye, TrendingUp, Star, ArrowUpDown, Flame, Zap } from "lucide-react";
 import type { Candidate, SignalType, UserSettings } from "../types";
-import { calcPositionSizing, formatPrice } from "../lib/sizing";
+import { calcPositionSizing, formatPrice, normalizeTicker } from "../lib/sizing";
 
 export type SortKey = "rank" | "ret60_pct" | "vol_ratio" | "box_range_pct" | "ai_score";
 
@@ -15,6 +15,7 @@ interface ScreenerTableProps {
   sortKey: SortKey;
   sortAsc: boolean;
   onSort: (k: SortKey) => void;
+  ownedTickers?: ReadonlySet<string>;
 }
 
 function SignalBadge({ signal }: { signal: SignalType }) {
@@ -31,6 +32,22 @@ function SignalBadge({ signal }: { signal: SignalType }) {
       <span className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2 py-0.5 text-[11px] font-semibold text-[#FBBF24] whitespace-nowrap">
         <Eye className="h-3 w-3" aria-hidden="true" />
         WATCH
+      </span>
+    );
+  }
+  if (signal === "EARLY_1W") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-[#F43F5E]/45 bg-[#F43F5E]/15 px-2 py-0.5 text-[11px] font-semibold text-[#FB7185] whitespace-nowrap">
+        <Flame className="h-3 w-3" aria-hidden="true" />
+        1W 선제돌파
+      </span>
+    );
+  }
+  if (signal === "EARLY_1M") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-[#A855F7]/45 bg-[#A855F7]/15 px-2 py-0.5 text-[11px] font-semibold text-[#C084FC] whitespace-nowrap">
+        <Zap className="h-3 w-3" aria-hidden="true" />
+        1M 전환추세
       </span>
     );
   }
@@ -73,6 +90,7 @@ export function ScreenerTable({
   sortKey,
   sortAsc,
   onSort,
+  ownedTickers,
 }: ScreenerTableProps) {
   const renderSortBtn = (key: SortKey, label: string) => (
     <button
@@ -153,8 +171,15 @@ export function ScreenerTable({
                         {c.market}
                       </span>
                       <div className="min-w-0">
-                        <div className="font-mono-num font-semibold text-[#F8FAFC] truncate">
-                          {c.ticker}
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono-num font-semibold text-[#F8FAFC] truncate">
+                            {c.ticker}
+                          </span>
+                          {ownedTickers?.has(normalizeTicker(c.ticker)) && (
+                            <span className="rounded border border-[#C084FC]/45 bg-[#A855F7]/15 px-1.5 py-0.2 text-[9px] font-semibold text-[#D8B4FE]">
+                              보유
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-[#94A3B8] truncate max-w-[140px]">
                           {c.name}

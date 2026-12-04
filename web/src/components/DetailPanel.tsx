@@ -1,6 +1,15 @@
-import { BrainCircuit, Newspaper, ShieldAlert, Target, Calculator } from "lucide-react";
-import type { Candidate, ChartBar, UserSettings } from "../types";
-import { calcPositionSizing, formatKrwCompact, formatPrice } from "../lib/sizing";
+import {
+  BrainCircuit,
+  Briefcase,
+  Calculator,
+  Flame,
+  Newspaper,
+  Plus,
+  ShieldAlert,
+  Target,
+} from "lucide-react";
+import type { Candidate, ChartBar, PortfolioPosition, UserSettings } from "../types";
+import { calcPositionSizing, formatKrwCompact, formatPrice, isEarlySignal } from "../lib/sizing";
 import { CandlestickChart } from "./CandlestickChart";
 
 interface DetailPanelProps {
@@ -10,6 +19,8 @@ interface DetailPanelProps {
   settings: UserSettings;
   usdkrw: number;
   regimeFactor: number;
+  holding?: PortfolioPosition | null;
+  onOpenBuyModal?: (c: Candidate, recQty: number) => void;
 }
 
 export function DetailPanel({
@@ -19,6 +30,8 @@ export function DetailPanel({
   settings,
   usdkrw,
   regimeFactor,
+  holding,
+  onOpenBuyModal,
 }: DetailPanelProps) {
   if (!candidate) {
     return (
@@ -29,6 +42,11 @@ export function DetailPanel({
   }
 
   const sizing = calcPositionSizing(candidate, settings, usdkrw, regimeFactor);
+  const early = isEarlySignal(candidate.signal);
+  const holdingPnlPct =
+    holding && holding.avgPrice > 0
+      ? ((candidate.close - holding.avgPrice) / holding.avgPrice) * 100
+      : null;
 
   return (
     <section aria-label="종목 상세 분석" className="space-y-4">
@@ -46,18 +64,89 @@ export function DetailPanel({
               신호: <strong className="text-[#F8FAFC]">{candidate.signal}</strong> · 박스폭{" "}
               {candidate.box_range_pct.toFixed(1)}% · 거래량비 {candidate.vol_ratio.toFixed(2)}x · 60일{" "}
               {candidate.ret60_pct >= 0 ? `+${candidate.ret60_pct.toFixed(1)}%` : `${candidate.ret60_pct.toFixed(1)}%`}
+              {typeof candidate.days_above_ema50 === "number" && (
+                <> · EMA50 상회 {candidate.days_above_ema50}일</>
+              )}
             </p>
           </div>
 
-          <div className="text-right">
-            <div className="text-[11px] text-[#94A3B8]">현재가</div>
-            <div className="text-lg font-bold font-mono-num text-[#F8FAFC]">
-              {formatPrice(candidate.close, candidate.market)}
+          <div className="flex items-center gap-3">
+            <div className="text-right">
+              <div className="text-[11px] text-[#94A3B8]">현재가</div>
+              <div className="text-lg font-bold font-mono-num text-[#F8FAFC]">
+                {formatPrice(candidate.close, candidate.market)}
+              </div>
             </div>
+            {onOpenBuyModal && (
+              <button
+                type="button"
+                onClick={() => onOpenBuyModal(candidate, sizing.recQty)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                  holding
+                    ? "border border-[#C084FC]/50 bg-[#A855F7]/15 text-[#E9D5FF] hover:bg-[#A855F7]/25"
+                    : "bg-[#22C55E] text-[#0F172A] hover:bg-[#16A34A]"
+                }`}
+              >
+                {holding ? (
+                  <>
+                    <Briefcase className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>보유 중 · 수정</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>매수 기록</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
 
-        <CandlestickChart candidate={candidate} bars={bars} loading={chartLoading} />
+        {early && (
+          <div className="rounded-lg border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-3 py-2.5 flex items-start gap-2.5 text-[11px] text-[#FECDD3]">
+            <Flame className="h-4 w-4 text-[#FB7185] shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <strong className="text-[#FDA4AF]">
+                {candidate.signal === "EARLY_1W" ? "1주일 내 3대선 신규 돌파" : "1개월 내 정배열 전환/수렴"} (고수익·고위험):
+              </strong>{" "}
+              상승 초입 구간으로 기대 수익률이 높으나 가짜 반등(Fakeout) 위험이 있어 권장 매수 수량에{" "}
+              <strong className="font-mono-num">0.5x 리스크 축소</strong>가 자동 반영되었습니다.
+            </div>
+          </div>
+        )}
+
+        {holding && (
+          <div className="rounded-lg border border-[#A855F7]/40 bg-[#A855F7]/10 px-3.5 py-2.5 text-xs space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-[#E9D5FF] inline-flex items-center gap-1.5">
+                <Briefcase className="h-3.5 w-3.5 text-[#C084FC]" aria-hidden="true" />
+                내 포트폴리오 보유 현황 ({holding.buyDate})
+              </span>
+              {holdingPnlPct !== null && (
+                <span
+                  className={`font-mono-num font-bold ${
+                    holdingPnlPct >= 0 ? "text-[#4ADE80]" : "text-[#F87171]"
+                  }`}
+                >
+                  {holdingPnlPct >= 0 ? `+${holdingPnlPct.toFixed(2)}%` : `${holdingPnlPct.toFixed(2)}%`}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#CBD5E1] font-mono-num">
+              <span>평단가: {formatPrice(holding.avgPrice, holding.market)}</span>
+              <span>보유수량: {holding.quantity.toLocaleString("ko-KR")}주</span>
+            </div>
+            {holding.memo && <p className="text-[11px] text-[#94A3B8]">메모: {holding.memo}</p>}
+          </div>
+        )}
+
+        <CandlestickChart
+          candidate={candidate}
+          bars={bars}
+          loading={chartLoading}
+          avgBuyPrice={holding?.avgPrice}
+        />
 
         {/* Price Plan Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -76,7 +165,7 @@ export function DetailPanel({
               1차 손절 (50%)
             </div>
             <div className="mt-1 text-sm font-bold font-mono-num text-[#FBBF24]">
-              {formatPrice(candidate.stop_1, candidate.market)}
+              {candidate.stop_1 > 0 ? formatPrice(candidate.stop_1, candidate.market) : "-"}
             </div>
           </div>
           <div className="rounded-lg border border-[#334155] bg-[#1A1E2F] p-2.5">
@@ -85,7 +174,7 @@ export function DetailPanel({
               2차 손절 (잔량)
             </div>
             <div className="mt-1 text-sm font-bold font-mono-num text-[#F87171]">
-              {formatPrice(candidate.stop_2, candidate.market)}
+              {candidate.stop_2 > 0 ? formatPrice(candidate.stop_2, candidate.market) : "-"}
             </div>
           </div>
           <div className="rounded-lg border border-[#22C55E]/40 bg-[#22C55E]/10 p-2.5">
@@ -94,7 +183,7 @@ export function DetailPanel({
               2R 목표가 (1:2)
             </div>
             <div className="mt-1 text-sm font-bold font-mono-num text-[#4ADE80]">
-              {formatPrice(candidate.target_2r, candidate.market)}
+              {candidate.target_2r > 0 ? formatPrice(candidate.target_2r, candidate.market) : "-"}
             </div>
           </div>
         </div>
@@ -103,7 +192,10 @@ export function DetailPanel({
         <div className="rounded-lg border border-[#334155] bg-[#0F172A] p-3.5">
           <div className="flex items-center gap-2 text-xs font-semibold text-[#F8FAFC] mb-2">
             <Calculator className="h-4 w-4 text-[#22C55E]" aria-hidden="true" />
-            <span>실시간 포지션 사이징 (국면 배수 {regimeFactor}x 적용)</span>
+            <span>
+              실시간 포지션 사이징 (국면 {regimeFactor}x
+              {sizing.riskMult < 1 ? ` · 선제돌파 ${sizing.riskMult}x` : ""} 적용)
+            </span>
           </div>
           <div className="grid grid-cols-3 gap-2 text-xs">
             <div>

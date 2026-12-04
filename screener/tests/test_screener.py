@@ -4,9 +4,9 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from screener.ai_opinion import quant_baseline_opinion
+from screener.ai_opinion import annotate_quant_opinions, quant_baseline_opinion
 from screener.config import DEFAULT_CONFIG
-from screener.engine import evaluate, serialize_chart
+from screener.engine import evaluate, evaluate_early_breakout, extract_price_snapshot, serialize_chart
 from screener.market_data import detect_leverage, to_num
 
 
@@ -79,3 +79,79 @@ def test_serialize_chart():
     bars = serialize_chart(df, bars=140)
     assert len(bars) == 140
     assert set(bars[-1].keys()) == {"time", "open", "high", "low", "close", "volume", "ema10", "ema20", "ema50"}
+
+
+def _make_early_1w_df(n: int = 120) -> pd.DataFrame:
+    dates = pd.bdate_range("2026-01-02", periods=n)
+    # Downtrend below EMA50 up to 4 bars ago, then sharp 4-day volume thrust above EMA10/20/50
+    decline = np.linspace(125.0, 94.0, n - 4)
+    thrust = np.array([99.0, 103.0, 106.0, 108.0])
+    close = np.concatenate([decline, thrust])
+    high = close * 1.01
+    low = close * 0.99
+    open_ = close * 0.995
+    vol = np.full(n, 2_000_000.0)
+    vol[-2:] = 3_600_000.0  # 1.8x volume surge
+    return pd.DataFrame(
+        {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": vol},
+        index=dates,
+    )
+
+
+def _make_early_1m_df(n: int = 120) -> pd.DataFrame:
+    dates = pd.bdate_range("2026-01-02", periods=n)
+    # Downtrend until 14 bars ago (inverse alignment at -21), steady 3-week recovery (>5d above EMAs)
+    decline = np.linspace(130.0, 92.0, n - 14)
+    recovery = np.linspace(95.0, 111.0, 14)
+    close = np.concatenate([decline, recovery])
+    high = close * 1.008
+    low = close * 0.992
+    open_ = close * 0.997
+    vol = np.full(n, 2_000_000.0)
+    vol[-8] = 3_000_000.0  # >=1.2x volume within 10d
+    return pd.DataFrame(
+        {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": vol},
+        index=dates,
+    )
+
+
+def test_early_1w_breakout_and_half_risk_sizing():
+    df = _make_early_1w_df()
+    # Should not be picked by conservative core funnel, but picked as EARLY_1W
+    assert evaluate("PLTR", df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+    res_half = evaluate_early_breakout("PLTR", df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    assert res_half is not None
+    assert res_half["signal"] == "EARLY_1W"
+    assert res_half["days_above_ema50"] >= 1
+    assert res_half["rec_qty"] > 0
+
+    cfg_full = {**DEFAULT_CONFIG, "early_risk_mult": 1.0}
+    res_full = evaluate_early_breakout("PLTR", df, "US", cfg_full, 1400.0, 264_000_000, 1.0)
+    assert res_full is not None
+    assert res_half["rec_qty"] <= res_full["rec_qty"] // 2 + 1
+
+
+def test_early_1m_alignment_and_non_duplication():
+    df_1m = _make_early_1m_df()
+    res = evaluate_early_breakout("AMD", df_1m, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    assert res is not None
+    assert res["signal"] == "EARLY_1M"
+
+    # Core BREAKOUT stock must be excluded from early breakout when exclude_core=True
+    core_df = _make_breakout_df()
+    assert evaluate("NVDA", core_df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is not None
+    assert evaluate_early_breakout("NVDA", core_df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+
+
+def test_price_snapshot_and_early_ai_opinion():
+    df = _make_early_1w_df()
+    snap = extract_price_snapshot(df)
+    assert snap is not None
+    assert set(snap.keys()) == {"close", "ema10", "ema20", "ema50"}
+
+    res = evaluate_early_breakout("PLTR", df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    assert res is not None
+    early_df = annotate_quant_opinions(pd.DataFrame([res]), fetch_news=False)
+    assert len(early_df) == 1
+    assert "0.5x" in early_df.iloc[0]["ai_opinion"]
+    assert early_df.iloc[0]["ai_score"] >= 65

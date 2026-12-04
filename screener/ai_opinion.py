@@ -13,7 +13,13 @@ import yfinance as yf
 def quant_baseline_opinion(r: dict, news_headline: str = "") -> Tuple[str, str, int]:
     """Deterministic rule-based AI score, grade, and opinion (guaranteed fallback)."""
     sig = r.get("signal", "WATCH")
-    base = {"BREAKOUT": 78.0, "WATCH": 68.0, "TREND_PULLBACK": 58.0}.get(sig, 60.0)
+    base = {
+        "BREAKOUT": 78.0,
+        "EARLY_1W": 74.0,
+        "WATCH": 68.0,
+        "EARLY_1M": 66.0,
+        "TREND_PULLBACK": 58.0,
+    }.get(sig, 60.0)
     vr = float(r.get("vol_ratio", 1.0))
     bx = float(r.get("box_range_pct", 10.0))
     ret = float(r.get("ret60_pct", 0.0))
@@ -45,6 +51,17 @@ def quant_baseline_opinion(r: dict, news_headline: str = "") -> Tuple[str, str, 
             f"EMA50 지지 후 박스 상단({r['entry']}) 돌파 임박(폭 {bx:.1f}%). "
             f"거래량 1.2배 이상 동반 돌파 시 진입 권장."
         )
+    elif sig == "EARLY_1W":
+        msg = (
+            f"최근 1주 내 3대 지지선(EMA 10·20·50) 신규 상향 돌파(거래량 {vr:.2f}배). "
+            f"초입 고수익 기대 구간이나 가짜 반등 유의 — 0.5x 축소 수량 및 1차손절({r['stop_1']}) 엄수."
+        )
+    elif sig == "EARLY_1M":
+        gap = float(r.get("ema20_50_gap_pct", 0.0))
+        msg = (
+            f"최근 1개월 내 3대선 정배열 전환/수렴 추세(EMA20-50 격차 {gap:+.1f}%). "
+            f"추세 전환 초입 구간으로 0.5x 분할 진입 및 EMA20 손절({r['stop_1']}) 관리 권장."
+        )
     else:
         msg = (
             f"EMA 10>20>50 정배열 추세 지속(60일 {ret:+.1f}%). "
@@ -53,6 +70,27 @@ def quant_baseline_opinion(r: dict, news_headline: str = "") -> Tuple[str, str, 
     if news_headline:
         msg += f" [최신촉매: {news_headline[:45]}]"
     return grade, f"[AI점수 {score_int}점] {msg}", score_int
+
+
+def annotate_quant_opinions(df: pd.DataFrame, fetch_news: bool = False) -> pd.DataFrame:
+    """Attach deterministic Quant-Rule grades/opinions to a DataFrame (e.g., Early Breakout candidates)."""
+    if df is None or len(df) == 0:
+        return df
+    out = df.copy().reset_index(drop=True)
+    grades, opinions, scores, headlines = [], [], [], []
+    for _, r in out.iterrows():
+        t = str(r["ticker"])
+        nh = fetch_recent_news(t) if fetch_news else ""
+        g, op, sc = quant_baseline_opinion(r.to_dict(), nh)
+        grades.append(g)
+        opinions.append(op)
+        scores.append(sc)
+        headlines.append(nh)
+    out["ai_grade"] = grades
+    out["ai_opinion"] = opinions
+    out["ai_score"] = scores
+    out["news_headline"] = headlines
+    return out
 
 
 def fetch_recent_news(ticker: str) -> str:

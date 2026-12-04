@@ -15,9 +15,10 @@ interface CandlestickChartProps {
   candidate: Candidate;
   bars: ChartBar[];
   loading: boolean;
+  avgBuyPrice?: number;
 }
 
-export function CandlestickChart({ candidate, bars, loading }: CandlestickChartProps) {
+export function CandlestickChart({ candidate, bars, loading, avgBuyPrice }: CandlestickChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const [hoverBar, setHoverBar] = useState<ChartBar | null>(null);
@@ -118,39 +119,57 @@ export function CandlestickChart({ candidate, bars, loading }: CandlestickChartP
       bars.filter((b) => b.ema50 !== null).map((b) => ({ time: toTs(b.time), value: b.ema50 as number })),
     );
 
-    // Key price levels: Entry, Stop 1, Stop 2, Target 2R
-    candleSeries.createPriceLine({
-      price: candidate.target_2r,
-      color: "#22C55E",
-      lineWidth: 1,
-      lineStyle: LineStyle.Solid,
-      axisLabelVisible: true,
-      title: "2R 목표",
-    });
-    candleSeries.createPriceLine({
-      price: candidate.entry,
-      color: "#38BDF8",
-      lineWidth: 1,
-      lineStyle: LineStyle.Solid,
-      axisLabelVisible: true,
-      title: "진입가",
-    });
-    candleSeries.createPriceLine({
-      price: candidate.stop_1,
-      color: "#F59E0B",
-      lineWidth: 1,
-      lineStyle: LineStyle.Dotted,
-      axisLabelVisible: true,
-      title: "1차손절",
-    });
-    candleSeries.createPriceLine({
-      price: candidate.stop_2,
-      color: "#EF4444",
-      lineWidth: 1,
-      lineStyle: LineStyle.Dashed,
-      axisLabelVisible: true,
-      title: "2차손절",
-    });
+    // Key price levels: Entry, Stop 1, Stop 2, Target 2R (+ optional My Avg Buy Price)
+    if (candidate.target_2r > 0) {
+      candleSeries.createPriceLine({
+        price: candidate.target_2r,
+        color: "#22C55E",
+        lineWidth: 1,
+        lineStyle: LineStyle.Solid,
+        axisLabelVisible: true,
+        title: "2R 목표",
+      });
+    }
+    if (candidate.entry > 0) {
+      candleSeries.createPriceLine({
+        price: candidate.entry,
+        color: "#38BDF8",
+        lineWidth: 1,
+        lineStyle: LineStyle.Solid,
+        axisLabelVisible: true,
+        title: "진입가",
+      });
+    }
+    if (avgBuyPrice && avgBuyPrice > 0) {
+      candleSeries.createPriceLine({
+        price: avgBuyPrice,
+        color: "#C084FC",
+        lineWidth: 2,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: "내 매입가",
+      });
+    }
+    if (candidate.stop_1 > 0) {
+      candleSeries.createPriceLine({
+        price: candidate.stop_1,
+        color: "#F59E0B",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: "1차손절",
+      });
+    }
+    if (candidate.stop_2 > 0) {
+      candleSeries.createPriceLine({
+        price: candidate.stop_2,
+        color: "#EF4444",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: "2차손절",
+      });
+    }
 
     chart.timeScale().fitContent();
 
@@ -175,7 +194,7 @@ export function CandlestickChart({ candidate, bars, loading }: CandlestickChartP
       chart.remove();
       chartRef.current = null;
     };
-  }, [bars, candidate.entry, candidate.stop_1, candidate.stop_2, candidate.target_2r]);
+  }, [bars, candidate.entry, candidate.stop_1, candidate.stop_2, candidate.target_2r, avgBuyPrice]);
 
   return (
     <div className="rounded-lg border border-[#334155] bg-[#0B1020] overflow-hidden">

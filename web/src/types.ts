@@ -1,6 +1,6 @@
 export type MarketCode = "US" | "KR";
 export type MarketRegime = "RISK_ON" | "CAUTION" | "RISK_OFF";
-export type SignalType = "BREAKOUT" | "WATCH" | "TREND_PULLBACK";
+export type SignalType = "BREAKOUT" | "WATCH" | "TREND_PULLBACK" | "EARLY_1W" | "EARLY_1M";
 
 export interface Candidate {
   rank: number;
@@ -17,10 +17,33 @@ export interface Candidate {
   vol_ratio: number;
   ret60_pct: number;
   box_range_pct: number;
+  days_above_ema50?: number;
+  ema20_50_gap_pct?: number;
   ai_grade?: string;
   ai_opinion?: string;
   ai_score?: number;
   news_headline?: string;
+}
+
+export interface PriceSnapshot {
+  close: number;
+  ema10: number | null;
+  ema20: number | null;
+  ema50: number | null;
+}
+
+export interface PortfolioPosition {
+  ticker: string;
+  name: string;
+  market: MarketCode;
+  avgPrice: number;
+  quantity: number;
+  buyDate: string;
+  signal: string;
+  stop1: number;
+  stop2: number;
+  target2r: number;
+  memo: string;
 }
 
 export interface ChartBar {
@@ -48,6 +71,7 @@ export interface ScreenerRun {
   usCount: number;
   krCount: number;
   passedCount: number;
+  earlyCount?: number;
   failedCount: number;
   elapsedSec: number;
   aiSource: string;
@@ -59,6 +83,8 @@ export interface ScreenerRun {
   };
   top20: Candidate[];
   top50: Candidate[];
+  earlyBreakouts?: Candidate[];
+  priceMap?: Record<string, PriceSnapshot>;
 }
 
 export interface UserSettings {

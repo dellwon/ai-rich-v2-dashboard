@@ -95,6 +95,51 @@ service cloud.firestore {
              data.updatedAt == request.time;
     }
 
+    function isValidPosition(data) {
+      let allowedFields = [
+        'ticker',
+        'name',
+        'market',
+        'avgPrice',
+        'quantity',
+        'buyDate',
+        'signal',
+        'stop1',
+        'stop2',
+        'target2r',
+        'memo',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowedFields) &&
+             hasRequiredFields(allowedFields) &&
+             data.ticker is string &&
+             data.ticker.size() >= 1 &&
+             data.ticker.size() <= 20 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 80 &&
+             data.market is string &&
+             data.market in ['US', 'KR'] &&
+             (data.avgPrice is int || data.avgPrice is float) &&
+             data.avgPrice > 0 &&
+             data.avgPrice <= 1000000000 &&
+             (data.quantity is int || data.quantity is float) &&
+             data.quantity > 0 &&
+             data.quantity <= 100000000 &&
+             data.buyDate is string &&
+             data.buyDate.size() == 10 &&
+             data.signal is string &&
+             data.signal.size() >= 1 &&
+             data.signal.size() <= 30 &&
+             isValidNumberInRange(data.stop1, 0, 1000000000) &&
+             isValidNumberInRange(data.stop2, 0, 1000000000) &&
+             isValidNumberInRange(data.target2r, 0, 2000000000) &&
+             data.memo is string &&
+             data.memo.size() <= 300 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt == request.time;
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -117,6 +162,19 @@ service cloud.firestore {
       allow create: if isOwner(uid) && isValidUserSettings(request.resource.data);
       allow update: if isOwner(uid) && isValidUserSettings(request.resource.data);
       allow delete: if false;
+    }
+
+    // Owner personal portfolio holdings (manual & recommended entries)
+    match /user_portfolios/{uid} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+
+      match /positions/{positionId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidPosition(request.resource.data);
+        allow update: if isOwner(uid) && isValidPosition(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
     }
 
     // Default deny all other collections and subcollections

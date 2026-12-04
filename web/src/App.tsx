@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -15,7 +16,9 @@ import {
   Activity,
   AlertTriangle,
   BrainCircuit,
+  Briefcase,
   Calendar,
+  Flame,
   LogOut,
   Search,
   Settings2,
@@ -24,10 +27,24 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { auth, db, googleProvider, OWNER_EMAIL } from "./lib/firebase";
-import type { Candidate, ChartBar, MarketCode, MarketRegime, ScreenerRun, SignalType, UserSettings } from "./types";
+import { normalizeTicker } from "./lib/sizing";
+import type {
+  Candidate,
+  ChartBar,
+  MarketCode,
+  MarketRegime,
+  PortfolioPosition,
+  ScreenerRun,
+  SignalType,
+  UserSettings,
+} from "./types";
 import { AuthGate } from "./components/AuthGate";
 import { ScreenerTable, type SortKey } from "./components/ScreenerTable";
 import { DetailPanel } from "./components/DetailPanel";
+import { PortfolioView } from "./components/PortfolioView";
+import { PortfolioModal } from "./components/PortfolioModal";
+
+type ActiveTab = "TOP20" | "TOP50" | "EARLY" | "PORTFOLIO";
 
 const DEFAULT_SETTINGS: UserSettings = {
   totalEquityKrw: 264_000_000,
@@ -69,7 +86,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
-  const [tab, setTab] = useState<"TOP20" | "TOP50">("TOP20");
+  const [tab, setTab] = useState<ActiveTab>("TOP20");
   const [marketFilter, setMarketFilter] = useState<"ALL" | MarketCode>("ALL");
   const [signalFilter, setSignalFilter] = useState<"ALL" | SignalType>("ALL");
   const [searchText, setSearchText] = useState("");
@@ -79,6 +96,12 @@ export default function App() {
   const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(null);
   const [chartBars, setChartBars] = useState<ChartBar[]>([]);
   const [chartLoading, setChartLoading] = useState(false);
+
+  const [positions, setPositions] = useState<PortfolioPosition[]>([]);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalCandidate, setModalCandidate] = useState<Candidate | null>(null);
+  const [modalExisting, setModalExisting] = useState<PortfolioPosition | null>(null);
+  const [modalRecQty, setModalRecQty] = useState<number | undefined>(undefined);
 
   const isOwner = Boolean(user && user.email === OWNER_EMAIL && user.emailVerified);
 
@@ -130,6 +153,32 @@ export default function App() {
       } catch {
         // Use defaults if user_settings does not exist yet
       }
+
+      try {
+        const pSnap = await getDocs(collection(db, "user_portfolios", user.uid, "positions"));
+        if (!cancelled) {
+          const loaded: PortfolioPosition[] = pSnap.docs.map((d) => {
+            const raw = d.data();
+            return {
+              ticker: String(raw.ticker ?? d.id),
+              name: String(raw.name ?? raw.ticker ?? d.id),
+              market: raw.market === "KR" ? "KR" : "US",
+              avgPrice: Number(raw.avgPrice) || 0,
+              quantity: Number(raw.quantity) || 0,
+              buyDate: String(raw.buyDate ?? ""),
+              signal: String(raw.signal ?? "MANUAL"),
+              stop1: Number(raw.stop1) || 0,
+              stop2: Number(raw.stop2) || 0,
+              target2r: Number(raw.target2r) || 0,
+              memo: String(raw.memo ?? ""),
+            };
+          });
+          loaded.sort((a, b) => b.buyDate.localeCompare(a.buyDate) || a.ticker.localeCompare(b.ticker));
+          setPositions(loaded);
+        }
+      } catch {
+        // Ignore if rules not deployed yet or collection empty
+      }
     };
 
     loadData();
@@ -143,6 +192,29 @@ export default function App() {
     [runs, selectedDate],
   );
 
+  const knownCandidates = useMemo(() => {
+    if (!currentRun) return [];
+    return [...currentRun.top50, ...(currentRun.earlyBreakouts ?? [])];
+  }, [currentRun]);
+
+  const candidateMap = useMemo(() => {
+    const map = new Map<string, Candidate>();
+    for (const c of knownCandidates) {
+      map.set(normalizeTicker(c.ticker), c);
+    }
+    return map;
+  }, [knownCandidates]);
+
+  const holdingByTicker = useMemo(() => {
+    const map = new Map<string, PortfolioPosition>();
+    for (const p of positions) {
+      map.set(normalizeTicker(p.ticker), p);
+    }
+    return map;
+  }, [positions]);
+
+  const ownedTickers = useMemo(() => new Set(holdingByTicker.keys()), [holdingByTicker]);
+
   // Load chart bars for selected ticker
   useEffect(() => {
     if (!isOwner || !currentRun || !selectedCandidate) {
@@ -153,7 +225,8 @@ export default function App() {
     const loadChart = async () => {
       setChartLoading(true);
       try {
-        const ref = doc(db, "screener_runs", currentRun.scanDate, "charts", selectedCandidate.ticker);
+        const safeId = normalizeTicker(selectedCandidate.ticker);
+        const ref = doc(db, "screener_runs", currentRun.scanDate, "charts", safeId);
         const snap = await getDoc(ref);
         if (!cancelled) {
           setChartBars(snap.exists() ? ((snap.data().bars as ChartBar[]) ?? []) : []);
@@ -171,8 +244,13 @@ export default function App() {
   }, [isOwner, currentRun, selectedCandidate]);
 
   const filteredItems = useMemo(() => {
-    if (!currentRun) return [];
-    const base = tab === "TOP20" ? currentRun.top20 : currentRun.top50;
+    if (!currentRun || tab === "PORTFOLIO") return [];
+    const base =
+      tab === "TOP20"
+        ? currentRun.top20
+        : tab === "TOP50"
+          ? currentRun.top50
+          : (currentRun.earlyBreakouts ?? []);
     const q = searchText.trim().toLowerCase();
 
     const list = base.filter((c) => {
@@ -191,12 +269,111 @@ export default function App() {
 
   const signalCounts = useMemo(() => {
     const src = currentRun?.top50 ?? [];
+    const earlySrc = currentRun?.earlyBreakouts ?? [];
     return {
       breakout: src.filter((c) => c.signal === "BREAKOUT").length,
       watch: src.filter((c) => c.signal === "WATCH").length,
       pullback: src.filter((c) => c.signal === "TREND_PULLBACK").length,
+      early: earlySrc.length,
     };
   }, [currentRun]);
+
+  const positionToCandidate = (pos: PortfolioPosition): Candidate => {
+    const key = normalizeTicker(pos.ticker);
+    const existing = candidateMap.get(key);
+    if (existing) return existing;
+    const snap = currentRun?.priceMap?.[key];
+    const close = snap?.close ?? pos.avgPrice;
+    return {
+      rank: 0,
+      market: pos.market,
+      ticker: pos.ticker,
+      name: pos.name,
+      signal:
+        pos.signal === "BREAKOUT" ||
+        pos.signal === "WATCH" ||
+        pos.signal === "TREND_PULLBACK" ||
+        pos.signal === "EARLY_1W" ||
+        pos.signal === "EARLY_1M"
+          ? pos.signal
+          : "WATCH",
+      close,
+      entry: pos.avgPrice,
+      stop_1: pos.stop1,
+      stop_2: pos.stop2,
+      target_2r: pos.target2r,
+      rec_qty: pos.quantity,
+      vol_ratio: 1.0,
+      ret60_pct: pos.avgPrice > 0 ? Number((((close - pos.avgPrice) / pos.avgPrice) * 100).toFixed(1)) : 0,
+      box_range_pct: 0,
+      ai_opinion:
+        pos.memo ||
+        "내 포트폴리오 등록 종목입니다. 다음 일일 스크리너 실행 시 최신 종가·EMA 및 140일 일봉 차트가 자동 연동됩니다.",
+    };
+  };
+
+  const handleTabChange = (nextTab: ActiveTab) => {
+    setTab(nextTab);
+    setSignalFilter("ALL");
+    if (!currentRun) return;
+    if (nextTab === "TOP20") {
+      setSelectedCandidate(currentRun.top20[0] ?? null);
+    } else if (nextTab === "TOP50") {
+      setSelectedCandidate(currentRun.top50[0] ?? null);
+    } else if (nextTab === "EARLY") {
+      setSelectedCandidate((currentRun.earlyBreakouts ?? [])[0] ?? null);
+    } else if (nextTab === "PORTFOLIO" && positions.length > 0) {
+      setSelectedCandidate(positionToCandidate(positions[0]));
+    }
+  };
+
+  const handleOpenBuyFromCandidate = (c: Candidate, recQty: number) => {
+    const existing = holdingByTicker.get(normalizeTicker(c.ticker)) ?? null;
+    setModalCandidate(c);
+    setModalExisting(existing);
+    setModalRecQty(recQty);
+    setModalOpen(true);
+  };
+
+  const handleOpenManualAdd = () => {
+    setModalCandidate(null);
+    setModalExisting(null);
+    setModalRecQty(undefined);
+    setModalOpen(true);
+  };
+
+  const handleOpenEditPosition = (pos: PortfolioPosition) => {
+    setModalCandidate(null);
+    setModalExisting(pos);
+    setModalRecQty(undefined);
+    setModalOpen(true);
+  };
+
+  const handleSavePosition = async (pos: PortfolioPosition) => {
+    if (!user) return;
+    const docId = normalizeTicker(pos.ticker);
+    const normalized: PortfolioPosition = { ...pos, ticker: docId };
+    await setDoc(doc(db, "user_portfolios", user.uid, "positions", docId), {
+      ...normalized,
+      updatedAt: serverTimestamp(),
+    });
+    setPositions((prev) => {
+      const rest = prev.filter((p) => normalizeTicker(p.ticker) !== docId);
+      const next = [normalized, ...rest];
+      next.sort((a, b) => b.buyDate.localeCompare(a.buyDate) || a.ticker.localeCompare(b.ticker));
+      return next;
+    });
+    if (tab === "PORTFOLIO" || selectedCandidate?.ticker === docId) {
+      setSelectedCandidate(positionToCandidate(normalized));
+    }
+  };
+
+  const handleDeletePosition = async (ticker: string) => {
+    if (!user) return;
+    const docId = normalizeTicker(ticker);
+    await deleteDoc(doc(db, "user_portfolios", user.uid, "positions", docId));
+    setPositions((prev) => prev.filter((p) => normalizeTicker(p.ticker) !== docId));
+  };
 
   const handleSignIn = async () => {
     setAuthLoading(true);
@@ -432,7 +609,7 @@ export default function App() {
             )}
 
             {/* KPI Strip */}
-            <section aria-label="스캔 요약 지표" className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <section aria-label="스캔 요약 지표" className="grid grid-cols-2 sm:grid-cols-6 gap-3">
               <div className="rounded-xl border border-[#334155] bg-[#0E1223] p-3.5">
                 <div className="text-[11px] text-[#94A3B8]">스캔 유니버스</div>
                 <div className="mt-1 text-xl font-bold font-mono-num text-[#F8FAFC]">
@@ -465,12 +642,19 @@ export default function App() {
                 </div>
                 <div className="text-[10px] text-[#64748B]">박스 상단 -3% 이내</div>
               </div>
-              <div className="rounded-xl border border-[#38BDF8]/30 bg-[#0E1223] p-3.5 col-span-2 sm:col-span-1">
+              <div className="rounded-xl border border-[#38BDF8]/30 bg-[#0E1223] p-3.5">
                 <div className="text-[11px] text-[#BAE6FD]">PULLBACK (눌림 지지)</div>
                 <div className="mt-1 text-xl font-bold font-mono-num text-[#7DD3FC]">
                   {signalCounts.pullback}
                 </div>
                 <div className="text-[10px] text-[#64748B]">EMA 10&gt;20&gt;50</div>
+              </div>
+              <div className="rounded-xl border border-[#F43F5E]/35 bg-[#0E1223] p-3.5">
+                <div className="text-[11px] text-[#FDA4AF]">선제 돌파 (1W·1M)</div>
+                <div className="mt-1 text-xl font-bold font-mono-num text-[#FB7185]">
+                  {currentRun.earlyCount ?? signalCounts.early}
+                </div>
+                <div className="text-[10px] text-[#64748B]">초입 전환 · 0.5x 리스크</div>
               </div>
             </section>
 
@@ -494,28 +678,52 @@ export default function App() {
             {/* Filter & Tab Controls */}
             <section className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-lg border border-[#334155] bg-[#0E1223] p-1">
+                <div className="inline-flex flex-wrap rounded-lg border border-[#334155] bg-[#0E1223] p-1 gap-0.5">
                   <button
                     type="button"
-                    onClick={() => setTab("TOP20")}
-                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    onClick={() => handleTabChange("TOP20")}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                       tab === "TOP20"
                         ? "bg-[#22C55E] text-[#0F172A]"
                         : "text-[#94A3B8] hover:text-[#F8FAFC]"
                     }`}
                   >
-                    추천 TOP 20 (AI 의견)
+                    추천 TOP 20
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTab("TOP50")}
-                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    onClick={() => handleTabChange("TOP50")}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                       tab === "TOP50"
                         ? "bg-[#22C55E] text-[#0F172A]"
                         : "text-[#94A3B8] hover:text-[#F8FAFC]"
                     }`}
                   >
                     전체 TOP 50
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTabChange("EARLY")}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      tab === "EARLY"
+                        ? "bg-[#F43F5E] text-[#F8FAFC]"
+                        : "text-[#FDA4AF] hover:text-[#F8FAFC]"
+                    }`}
+                  >
+                    <Flame className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>선제 돌파 ({signalCounts.early})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTabChange("PORTFOLIO")}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      tab === "PORTFOLIO"
+                        ? "bg-[#A855F7] text-[#F8FAFC]"
+                        : "text-[#D8B4FE] hover:text-[#F8FAFC]"
+                    }`}
+                  >
+                    <Briefcase className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>내 포트폴리오 ({positions.length})</span>
                   </button>
                 </div>
 
@@ -525,7 +733,7 @@ export default function App() {
                       key={m}
                       type="button"
                       onClick={() => setMarketFilter(m)}
-                      className={`rounded px-2.5 py-1 font-mono-num transition-colors ${
+                      className={`rounded px-2.5 py-1 font-mono-num transition-colors cursor-pointer ${
                         marketFilter === m
                           ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
                           : "text-[#94A3B8] hover:text-[#F8FAFC]"
@@ -536,22 +744,43 @@ export default function App() {
                   ))}
                 </div>
 
-                <div className="inline-flex rounded-lg border border-[#334155] bg-[#0E1223] p-1 text-xs">
-                  {(["ALL", "BREAKOUT", "WATCH", "TREND_PULLBACK"] as const).map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => setSignalFilter(s)}
-                      className={`rounded px-2.5 py-1 transition-colors ${
-                        signalFilter === s
-                          ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
-                          : "text-[#94A3B8] hover:text-[#F8FAFC]"
-                      }`}
-                    >
-                      {s === "ALL" ? "전체신호" : s === "TREND_PULLBACK" ? "PULLBACK" : s}
-                    </button>
-                  ))}
-                </div>
+                {(tab === "TOP20" || tab === "TOP50") && (
+                  <div className="inline-flex rounded-lg border border-[#334155] bg-[#0E1223] p-1 text-xs">
+                    {(["ALL", "BREAKOUT", "WATCH", "TREND_PULLBACK"] as const).map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => setSignalFilter(s)}
+                        className={`rounded px-2.5 py-1 transition-colors cursor-pointer ${
+                          signalFilter === s
+                            ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
+                            : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                        }`}
+                      >
+                        {s === "ALL" ? "전체신호" : s === "TREND_PULLBACK" ? "PULLBACK" : s}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {tab === "EARLY" && (
+                  <div className="inline-flex rounded-lg border border-[#334155] bg-[#0E1223] p-1 text-xs">
+                    {(["ALL", "EARLY_1W", "EARLY_1M"] as const).map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => setSignalFilter(s)}
+                        className={`rounded px-2.5 py-1 transition-colors cursor-pointer ${
+                          signalFilter === s
+                            ? "bg-[#1E293B] text-[#F8FAFC] font-semibold"
+                            : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                        }`}
+                      >
+                        {s === "ALL" ? "전체" : s === "EARLY_1W" ? "1주 돌파" : "1개월 전환"}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <label className="relative w-full sm:w-64">
@@ -567,21 +796,58 @@ export default function App() {
               </label>
             </section>
 
+            {/* Early Breakout Risk Notice */}
+            {tab === "EARLY" && (
+              <div className="rounded-xl border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-4 py-3 flex items-start gap-3 text-xs text-[#FECDD3]">
+                <Flame className="h-4 w-4 text-[#FB7185] shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="space-y-1">
+                  <div>
+                    <strong className="text-[#FDA4AF]">선제 돌파 트랙 (1주·1개월 내 3대 지지선 돌파/전환 추세):</strong>{" "}
+                    정통 정배열 완성 전에 상승 초입을 포착하여 수익 극대화를 노리는 고위험·고수익 후보군입니다. 가짜 반등(Fakeout) 리스크를 제어하기 위해 모든 권장 수량은{" "}
+                    <strong className="font-mono-num">기본 리스크의 0.5배(0.5x)</strong>로 산출됩니다.
+                  </div>
+                  {currentRun.earlyBreakouts === undefined && (
+                    <div className="text-[11px] text-[#FBBF24]">
+                      현재 선택된 스캔({currentRun.scanDate})은 선제 돌파 업데이트 이전에 생성된 데이터입니다. 다음 자동 스캔 또는 GitHub Actions 수동 실행 시 즉시 채워집니다.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Master-Detail Workspace */}
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
               <div className="xl:col-span-7">
-                <ScreenerTable
-                  items={filteredItems}
-                  selectedTicker={selectedCandidate?.ticker ?? null}
-                  onSelect={setSelectedCandidate}
-                  settings={settings}
-                  usdkrw={currentRun.usdkrw}
-                  usFactor={currentRun.usFactor}
-                  krFactor={currentRun.krFactor}
-                  sortKey={sortKey}
-                  sortAsc={sortAsc}
-                  onSort={handleSort}
-                />
+                {tab === "PORTFOLIO" ? (
+                  <PortfolioView
+                    positions={positions}
+                    selectedTicker={selectedCandidate?.ticker ?? null}
+                    onSelectPosition={(pos) => setSelectedCandidate(positionToCandidate(pos))}
+                    onOpenManualAdd={handleOpenManualAdd}
+                    onEditPosition={handleOpenEditPosition}
+                    onDeletePosition={handleDeletePosition}
+                    priceMap={currentRun.priceMap ?? {}}
+                    candidateMap={candidateMap}
+                    usdkrw={currentRun.usdkrw}
+                    totalEquityKrw={settings.totalEquityKrw}
+                    marketFilter={marketFilter}
+                    searchText={searchText}
+                  />
+                ) : (
+                  <ScreenerTable
+                    items={filteredItems}
+                    selectedTicker={selectedCandidate?.ticker ?? null}
+                    onSelect={setSelectedCandidate}
+                    settings={settings}
+                    usdkrw={currentRun.usdkrw}
+                    usFactor={currentRun.usFactor}
+                    krFactor={currentRun.krFactor}
+                    sortKey={sortKey}
+                    sortAsc={sortAsc}
+                    onSort={handleSort}
+                    ownedTickers={ownedTickers}
+                  />
+                )}
               </div>
               <div className="xl:col-span-5 xl:sticky xl:top-20">
                 <DetailPanel
@@ -593,12 +859,29 @@ export default function App() {
                   regimeFactor={
                     selectedCandidate?.market === "KR" ? currentRun.krFactor : currentRun.usFactor
                   }
+                  holding={
+                    selectedCandidate
+                      ? (holdingByTicker.get(normalizeTicker(selectedCandidate.ticker)) ?? null)
+                      : null
+                  }
+                  onOpenBuyModal={handleOpenBuyFromCandidate}
                 />
               </div>
             </div>
           </>
         )}
       </main>
+
+      <PortfolioModal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        onSave={handleSavePosition}
+        initialCandidate={modalCandidate}
+        existingPosition={modalExisting}
+        recommendedQty={modalRecQty}
+        knownCandidates={knownCandidates}
+        priceMap={currentRun?.priceMap ?? {}}
+      />
     </div>
   );
 }

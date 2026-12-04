@@ -6,27 +6,80 @@ import datetime as dt
 import json
 import os
 import time
-from typing import Any, Dict
+from typing import Any, Dict, List
 
-from .ai_opinion import generate_ai_opinions
+from .ai_opinion import annotate_quant_opinions, generate_ai_opinions
 from .config import DEFAULT_CONFIG
 from .engine import run_screen, serialize_chart
 from .universe import build_universe
 
 
-def _build_payload(cfg: dict, fetch_news: bool = True) -> tuple[Dict[str, Any], Dict[str, list]]:
+def _init_firestore_db():
+    import firebase_admin
+    from firebase_admin import credentials, firestore
+
+    if not firebase_admin._apps:
+        sa_json = os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+        if sa_json:
+            cred = credentials.Certificate(json.loads(sa_json))
+            firebase_admin.initialize_app(cred)
+        else:
+            firebase_admin.initialize_app()
+    return firestore.client()
+
+
+def _fetch_custom_portfolio_tickers(universe_set: set[str], enabled: bool) -> List[str]:
+    """Read custom held tickers from user_portfolios/*/positions/* so daily scans sync their prices & charts."""
+    if not enabled:
+        return []
+    has_creds = bool(
+        os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+        or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    )
+    if not has_creds:
+        return []
+    try:
+        db = _init_firestore_db()
+        custom: List[str] = []
+        for user_doc in db.collection("user_portfolios").list_documents():
+            for pos_snap in user_doc.collection("positions").stream():
+                data = pos_snap.to_dict() or {}
+                raw_t = str(data.get("ticker", "")).strip().upper().replace("/", "-")
+                if raw_t and raw_t not in universe_set:
+                    custom.append(raw_t)
+        return list(dict.fromkeys(custom))
+    except Exception as exc:
+        print(f"[WARN] Could not pre-load custom portfolio tickers from Firestore: {exc}")
+        return []
+
+
+def _build_payload(
+    cfg: dict,
+    fetch_news: bool = True,
+    sync_portfolio: bool = True,
+) -> tuple[Dict[str, Any], Dict[str, list]]:
     t0 = time.time()
     us_u, kr_u = build_universe()
-    print(f"[INFO] Universe: US {len(us_u)} + KR {len(kr_u)} = {len(us_u) + len(kr_u)}")
+    universe_set = set(us_u) | set(kr_u)
+    custom_tickers = _fetch_custom_portfolio_tickers(universe_set, enabled=sync_portfolio)
+    print(
+        f"[INFO] Universe: US {len(us_u)} + KR {len(kr_u)} = {len(us_u) + len(kr_u)}"
+        + (f" (+ {len(custom_tickers)} custom portfolio tickers)" if custom_tickers else "")
+    )
 
-    screen_df, reg, fx, fx_ok, ohlcv_cache, failed_all = run_screen(us_u, kr_u, cfg)
+    screen_df, early_df, price_map, reg, fx, fx_ok, ohlcv_cache, failed_all = run_screen(
+        us_u, kr_u, cfg, extra_tickers=custom_tickers
+    )
     sheet_n = int(cfg.get("sheet_top_n", 50))
     top_n = int(cfg.get("top_n", 20))
+    early_n = int(cfg.get("early_top_n", 25))
 
     top50_df = screen_df.head(sheet_n).copy() if len(screen_df) else screen_df.copy()
     top20_df = screen_df.head(top_n).copy() if len(screen_df) else screen_df.copy()
+    early_top_df = early_df.head(early_n).copy() if len(early_df) else early_df.copy()
 
     top20_ai, ai_source, ai_briefing = generate_ai_opinions(top20_df, reg, cfg, fetch_news=fetch_news)
+    early_ai = annotate_quant_opinions(early_top_df, fetch_news=fetch_news)
 
     if len(top50_df) and len(top20_ai):
         g_map = dict(zip(top20_ai["ticker"], top20_ai["ai_grade"]))
@@ -65,6 +118,7 @@ def _build_payload(cfg: dict, fetch_news: bool = True) -> tuple[Dict[str, Any], 
         "usCount": len(us_u),
         "krCount": len(kr_u),
         "passedCount": int(len(screen_df)),
+        "earlyCount": int(len(early_df)),
         "failedCount": int(len(failed_all)),
         "elapsedSec": elapsed,
         "aiSource": ai_source,
@@ -76,45 +130,46 @@ def _build_payload(cfg: dict, fetch_news: bool = True) -> tuple[Dict[str, Any], 
         },
         "top20": _to_records(top20_ai),
         "top50": _to_records(top50_df),
+        "earlyBreakouts": _to_records(early_ai),
+        "priceMap": price_map,
     }
 
     bars = int(cfg.get("chart_bars", 140))
-    charts: Dict[str, list] = {}
+    chart_tickers: List[str] = []
     for rec in run_doc["top50"]:
-        t = rec["ticker"]
+        chart_tickers.append(rec["ticker"])
+    for rec in run_doc["earlyBreakouts"]:
+        chart_tickers.append(rec["ticker"])
+    chart_tickers.extend(custom_tickers)
+
+    charts: Dict[str, list] = {}
+    for t in dict.fromkeys(chart_tickers):
         if t in ohlcv_cache:
             charts[t] = serialize_chart(ohlcv_cache[t], bars=bars)
 
     print(
-        f"[DONE] Scan {scan_date} in {elapsed}s | Passed {len(screen_df)} | "
-        f"TOP20={len(run_doc['top20'])} | TOP50={len(run_doc['top50'])} | Charts={len(charts)}"
+        f"[DONE] Scan {scan_date} in {elapsed}s | Passed {len(screen_df)} | Early {len(early_df)} | "
+        f"TOP20={len(run_doc['top20'])} | TOP50={len(run_doc['top50'])} | "
+        f"EARLY={len(run_doc['earlyBreakouts'])} | Charts={len(charts)}"
     )
     return run_doc, charts
 
 
 def publish_to_firestore(run_doc: Dict[str, Any], charts: Dict[str, list]) -> None:
-    import firebase_admin
-    from firebase_admin import credentials, firestore
-
-    if not firebase_admin._apps:
-        sa_json = os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
-        if sa_json:
-            cred = credentials.Certificate(json.loads(sa_json))
-            firebase_admin.initialize_app(cred)
-        else:
-            firebase_admin.initialize_app()
-
-    db = firestore.client()
+    db = _init_firestore_db()
     scan_date = run_doc["scanDate"]
     run_ref = db.collection("screener_runs").document(scan_date)
     run_ref.set(run_doc)
 
-    # Batch-write up to 50 chart documents
-    batch = db.batch()
-    for ticker, bars in charts.items():
-        chart_ref = run_ref.collection("charts").document(ticker)
-        batch.set(chart_ref, {"ticker": ticker, "scanDate": scan_date, "bars": bars})
-    batch.commit()
+    # Chunked batch-write of chart documents (safe under Firestore 500-op batch limit)
+    items = list(charts.items())
+    for i in range(0, len(items), 400):
+        batch = db.batch()
+        for ticker, bars in items[i : i + 400]:
+            safe_id = str(ticker).replace("/", "-")
+            chart_ref = run_ref.collection("charts").document(safe_id)
+            batch.set(chart_ref, {"ticker": ticker, "scanDate": scan_date, "bars": bars})
+        batch.commit()
     print(f"[FIREBASE] Published screener_runs/{scan_date} (+ {len(charts)} charts) to Firestore.")
 
 
@@ -125,7 +180,11 @@ def main() -> None:
     parser.add_argument("--no-news", action="store_true", help="Skip Yahoo Finance news lookup")
     args = parser.parse_args()
 
-    run_doc, charts = _build_payload(dict(DEFAULT_CONFIG), fetch_news=not args.no_news)
+    run_doc, charts = _build_payload(
+        dict(DEFAULT_CONFIG),
+        fetch_news=not args.no_news,
+        sync_portfolio=not args.dry_run,
+    )
 
     if args.output_json:
         out_dir = os.path.dirname(os.path.abspath(args.output_json))
