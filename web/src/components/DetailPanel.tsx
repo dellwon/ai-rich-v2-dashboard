@@ -3,6 +3,7 @@ import {
   Briefcase,
   Calculator,
   Flame,
+  Layers,
   Newspaper,
   Plus,
   ShieldAlert,
@@ -64,6 +65,9 @@ export function DetailPanel({
               신호: <strong className="text-[#F8FAFC]">{candidate.signal}</strong> · 박스폭{" "}
               {candidate.box_range_pct.toFixed(1)}% · 거래량비 {candidate.vol_ratio.toFixed(2)}x · 60일{" "}
               {candidate.ret60_pct >= 0 ? `+${candidate.ret60_pct.toFixed(1)}%` : `${candidate.ret60_pct.toFixed(1)}%`}
+              {typeof candidate.aligned_days === "number" && (
+                <> · 정배열 {candidate.aligned_days}일차</>
+              )}
               {typeof candidate.days_above_ema50 === "number" && (
                 <> · EMA50 상회 {candidate.days_above_ema50}일</>
               )}
@@ -102,6 +106,19 @@ export function DetailPanel({
             )}
           </div>
         </div>
+
+        {candidate.signal === "ALIGNED_10D" && (
+          <div className="rounded-lg border border-[#06B6D4]/40 bg-[#06B6D4]/10 px-3 py-2.5 flex items-start gap-2.5 text-[11px] text-[#CFFAFE]">
+            <Layers className="h-4 w-4 text-[#22D3EE] shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <strong className="text-[#67E8F9]">
+                최근 10거래일 내 3중 정배열 돌파 완성 (정배열 {candidate.aligned_days ?? 1}일차):
+              </strong>{" "}
+              선제 돌파 구간을 지나 <strong className="font-mono-num">EMA 10 &gt; 20 &gt; 50</strong> 완전 정배열에
+              신규 안착한 추세 초입 종목입니다. 정상 리스크(<strong className="font-mono-num">1.0x</strong>) 기준 권장 수량이 산출됩니다.
+            </div>
+          </div>
+        )}
 
         {early && (
           <div className="rounded-lg border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-3 py-2.5 flex items-start gap-2.5 text-[11px] text-[#FECDD3]">

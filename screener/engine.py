@@ -219,6 +219,103 @@ def evaluate_early_breakout(
     }
 
 
+def evaluate_aligned_breakout(
+    t: str,
+    df: pd.DataFrame,
+    market: str,
+    cfg: dict,
+    fx: float,
+    equity: float,
+    factor: float,
+) -> Optional[dict]:
+    """Fresh 3-EMA (10 > 20 > 50) alignment breakout detector within the past N trading days (default 10).
+    Captures stocks promoted from early breakout into confirmed full 3-EMA alignment.
+    Applies standard 1.0x risk sizing.
+    """
+    d = add_indicators(df)
+    if len(d) < 80:
+        return None
+    if detect_leverage(t):
+        return None
+    if float((d["Close"] * d["Volume"]).tail(20).mean()) < cfg["min_dollar_vol"][market]:
+        return None
+
+    last = d.iloc[-1]
+    close = float(last["Close"])
+    e10, e20, e50 = float(last["EMA10"]), float(last["EMA20"]), float(last["EMA50"])
+    if e20 <= 0 or e50 <= 0:
+        return None
+    if not (close > e10 > e20 > e50):
+        return None
+    if close / e20 - 1 > float(cfg.get("aligned_max_extension", 0.15)):
+        return None
+
+    # Count consecutive trading days in full 3-EMA alignment (EMA10 > EMA20 > EMA50)
+    aligned_flags = ((d["EMA10"] > d["EMA20"]) & (d["EMA20"] > d["EMA50"])).to_numpy()
+    aligned_days = 0
+    for flag in reversed(aligned_flags):
+        if flag:
+            aligned_days += 1
+        else:
+            break
+
+    lookback = int(cfg.get("aligned_lookback_days", 10))
+    if aligned_days < 1 or aligned_days > lookback:
+        return None
+
+    # Require short/mid EMAs trending upward
+    if not (e10 > float(d["EMA10"].iloc[-4]) and e20 >= float(d["EMA20"].iloc[-4])):
+        return None
+
+    vol_ratios = (d["Volume"] / d["VolAvg20"]).replace([math.inf, -math.inf], 0.0).fillna(0.0)
+    vol_ratio = float(vol_ratios.iloc[-1])
+
+    entry = close
+    stop1 = min(e20, entry * 0.995)
+    recent_10d_low = float(d["Low"].tail(10).min())
+    stop2 = min(e50 * 0.99, recent_10d_low, stop1)
+    avg_stop = (stop1 + stop2) / 2.0
+    risk_ps = entry - avg_stop
+    if risk_ps <= 0:
+        return None
+
+    box = d.iloc[-11:-1]
+    box_high, box_low = float(box["High"].max()), float(box["Low"].min())
+    box_range_pct = round((box_high - box_low) / box_high * 100.0, 1) if box_high > 0 else 0.0
+
+    above_50_flags = (d["Close"] > d["EMA50"]).to_numpy()
+    days_above = 0
+    for flag in reversed(above_50_flags):
+        if flag:
+            days_above += 1
+        else:
+            break
+
+    fxm = fx if market == "US" else 1.0
+    qty_risk = math.floor(equity * cfg["risk_pct"] * factor / (risk_ps * fxm))
+    qty_cap = math.floor(equity * cfg["max_pos_pct"] / (entry * fxm))
+    ret60 = float(close / d["Close"].iloc[-61] - 1) if len(d) > 61 else 0.0
+
+    return {
+        "market": market,
+        "ticker": t,
+        "name": get_ticker_name(t),
+        "signal": "ALIGNED_10D",
+        "close": round(close, 2),
+        "entry": round(entry, 2),
+        "stop_1": round(stop1, 2),
+        "stop_2": round(stop2, 2),
+        "target_2r": round(entry + 2.0 * risk_ps, 2),
+        "rec_qty": int(max(0, min(qty_risk, qty_cap))),
+        "vol_ratio": round(vol_ratio, 2),
+        "ret60_pct": round(ret60 * 100.0, 1),
+        "box_range_pct": box_range_pct,
+        "aligned_days": int(aligned_days),
+        "days_above_ema50": int(days_above),
+        "ema20_50_gap_pct": round((e20 / e50 - 1.0) * 100.0, 2),
+    }
+
+
 def extract_price_snapshot(df: pd.DataFrame) -> Optional[dict]:
     """Extract lightweight closing price + EMA10/20/50 snapshot for portfolio valuation & alerts."""
     if df is None or len(df) == 0:
@@ -263,6 +360,7 @@ def run_screen(
 ) -> Tuple[
     pd.DataFrame,
     pd.DataFrame,
+    pd.DataFrame,
     Dict[str, dict],
     Dict[str, str],
     float,
@@ -275,6 +373,7 @@ def run_screen(
     fac = {m: cfg["regime_factor"][r] for m, r in reg.items()}
 
     rows: List[dict] = []
+    aligned_rows: List[dict] = []
     early_rows: List[dict] = []
     price_map: Dict[str, dict] = {}
     failed_all: List[str] = []
@@ -291,7 +390,11 @@ def run_screen(
             if r:
                 rows.append(r)
                 ohlcv_cache[t] = df
-            else:
+            ar = evaluate_aligned_breakout(t, df, market, cfg, fx, cfg["total_equity_krw"], fac[market])
+            if ar:
+                aligned_rows.append(ar)
+                ohlcv_cache[t] = df
+            elif not r:
                 er = evaluate_early_breakout(
                     t, df, market, cfg, fx, cfg["total_equity_krw"], fac[market], exclude_core=False
                 )
@@ -315,6 +418,13 @@ def run_screen(
         out["_o"] = out["signal"].map({"BREAKOUT": 0, "WATCH": 1, "TREND_PULLBACK": 2})
         out = out.sort_values(["_o", "ret60_pct"], ascending=[True, False]).drop(columns="_o").reset_index(drop=True)
 
+    aligned_out = pd.DataFrame(aligned_rows)
+    if len(aligned_out):
+        aligned_out = aligned_out.sort_values(
+            ["aligned_days", "vol_ratio", "ret60_pct"],
+            ascending=[True, False, False],
+        ).reset_index(drop=True)
+
     early_out = pd.DataFrame(early_rows)
     if len(early_out):
         early_out["_o"] = early_out["signal"].map({"EARLY_1W": 0, "EARLY_1M": 1})
@@ -324,4 +434,4 @@ def run_screen(
             .reset_index(drop=True)
         )
 
-    return out, early_out, price_map, reg, fx, fx_ok, ohlcv_cache, failed_all
+    return out, aligned_out, early_out, price_map, reg, fx, fx_ok, ohlcv_cache, failed_all

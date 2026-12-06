@@ -1,4 +1,4 @@
-import { ArrowUpRight, Eye, TrendingUp, Star, ArrowUpDown, Flame, Zap } from "lucide-react";
+import { ArrowUpRight, Eye, TrendingUp, Star, ArrowUpDown, Flame, Zap, Layers } from "lucide-react";
 import type { Candidate, SignalType, UserSettings } from "../types";
 import { calcPositionSizing, formatPrice, normalizeTicker } from "../lib/sizing";
 
@@ -18,7 +18,7 @@ interface ScreenerTableProps {
   ownedTickers?: ReadonlySet<string>;
 }
 
-function SignalBadge({ signal }: { signal: SignalType }) {
+function SignalBadge({ signal, alignedDays }: { signal: SignalType; alignedDays?: number }) {
   if (signal === "BREAKOUT") {
     return (
       <span className="inline-flex items-center gap-1 rounded-md border border-[#22C55E]/40 bg-[#22C55E]/15 px-2 py-0.5 text-[11px] font-semibold text-[#4ADE80] whitespace-nowrap">
@@ -32,6 +32,14 @@ function SignalBadge({ signal }: { signal: SignalType }) {
       <span className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2 py-0.5 text-[11px] font-semibold text-[#FBBF24] whitespace-nowrap">
         <Eye className="h-3 w-3" aria-hidden="true" />
         WATCH
+      </span>
+    );
+  }
+  if (signal === "ALIGNED_10D") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-[#06B6D4]/45 bg-[#06B6D4]/15 px-2 py-0.5 text-[11px] font-semibold text-[#22D3EE] whitespace-nowrap">
+        <Layers className="h-3 w-3" aria-hidden="true" />
+        {typeof alignedDays === "number" ? `정배열 ${alignedDays}일차` : "정배열 돌파"}
       </span>
     );
   }
@@ -193,7 +201,7 @@ export function ScreenerTable({
                   </td>
                   <td className="py-2.5 px-3">
                     <div className="flex flex-col items-start gap-1">
-                      <SignalBadge signal={c.signal} />
+                      <SignalBadge signal={c.signal} alignedDays={c.aligned_days} />
                       <GradeStars grade={c.ai_grade} />
                     </div>
                   </td>

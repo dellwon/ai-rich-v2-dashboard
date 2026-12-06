@@ -15,6 +15,7 @@ def quant_baseline_opinion(r: dict, news_headline: str = "") -> Tuple[str, str, 
     sig = r.get("signal", "WATCH")
     base = {
         "BREAKOUT": 78.0,
+        "ALIGNED_10D": 76.0,
         "EARLY_1W": 74.0,
         "WATCH": 68.0,
         "EARLY_1M": 66.0,
@@ -50,6 +51,12 @@ def quant_baseline_opinion(r: dict, news_headline: str = "") -> Tuple[str, str, 
         msg = (
             f"EMA50 지지 후 박스 상단({r['entry']}) 돌파 임박(폭 {bx:.1f}%). "
             f"거래량 1.2배 이상 동반 돌파 시 진입 권장."
+        )
+    elif sig == "ALIGNED_10D":
+        ad = int(r.get("aligned_days", 1))
+        msg = (
+            f"최근 {ad}거래일 차 EMA 10>20>50 3중 정배열 돌파 완성(거래량 {vr:.2f}배). "
+            f"정배열 안착 초입 구간으로 EMA20 1차손절({r['stop_1']}) 준수 시 2R 목표({r['target_2r']}) 유효."
         )
     elif sig == "EARLY_1W":
         msg = (

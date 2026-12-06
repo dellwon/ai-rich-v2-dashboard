@@ -6,7 +6,13 @@ import pandas as pd
 
 from screener.ai_opinion import annotate_quant_opinions, quant_baseline_opinion
 from screener.config import DEFAULT_CONFIG
-from screener.engine import evaluate, evaluate_early_breakout, extract_price_snapshot, serialize_chart
+from screener.engine import (
+    evaluate,
+    evaluate_aligned_breakout,
+    evaluate_early_breakout,
+    extract_price_snapshot,
+    serialize_chart,
+)
 from screener.market_data import detect_leverage, to_num
 from screener.publish_firestore import cleanup_old_runs
 
@@ -221,3 +227,17 @@ def test_cleanup_old_runs_dual_retention():
     assert {"2026-11-03:AAPL", "2026-11-03:NVDA", "2026-11-02:AAPL", "2026-11-02:NVDA"}.issubset(deleted_ids)
     # Oldest run (11-01): both charts and run doc deleted
     assert {"2026-11-01", "2026-11-01:AAPL", "2026-11-01:NVDA"}.issubset(deleted_ids)
+
+
+def test_aligned_10d_breakout():
+    # _make_early_1m_df recovers from a downtrend and completes 3-EMA alignment within recent 10 bars
+    df_recent = _make_early_1m_df(120)
+    res = evaluate_aligned_breakout("MTD", df_recent, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    assert res is not None
+    assert res["signal"] == "ALIGNED_10D"
+    assert 1 <= res["aligned_days"] <= 10
+    assert res["rec_qty"] > 0
+
+    # Long-established uptrend (>10 trading days already aligned) must be excluded
+    df_old_trend = _make_breakout_df(120)
+    assert evaluate_aligned_breakout("NVDA", df_old_trend, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None

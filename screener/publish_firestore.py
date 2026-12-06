@@ -67,18 +67,21 @@ def _build_payload(
         + (f" (+ {len(custom_tickers)} custom portfolio tickers)" if custom_tickers else "")
     )
 
-    screen_df, early_df, price_map, reg, fx, fx_ok, ohlcv_cache, failed_all = run_screen(
+    screen_df, aligned_df, early_df, price_map, reg, fx, fx_ok, ohlcv_cache, failed_all = run_screen(
         us_u, kr_u, cfg, extra_tickers=custom_tickers
     )
     sheet_n = int(cfg.get("sheet_top_n", 50))
     top_n = int(cfg.get("top_n", 20))
+    aligned_n = int(cfg.get("aligned_top_n", 30))
     early_n = int(cfg.get("early_top_n", 25))
 
     top50_df = screen_df.head(sheet_n).copy() if len(screen_df) else screen_df.copy()
     top20_df = screen_df.head(top_n).copy() if len(screen_df) else screen_df.copy()
+    aligned_top_df = aligned_df.head(aligned_n).copy() if len(aligned_df) else aligned_df.copy()
     early_top_df = early_df.head(early_n).copy() if len(early_df) else early_df.copy()
 
     top20_ai, ai_source, ai_briefing = generate_ai_opinions(top20_df, reg, cfg, fetch_news=fetch_news)
+    aligned_ai = annotate_quant_opinions(aligned_top_df, fetch_news=fetch_news)
     early_ai = annotate_quant_opinions(early_top_df, fetch_news=fetch_news)
 
     if len(top50_df) and len(top20_ai):
@@ -118,6 +121,7 @@ def _build_payload(
         "usCount": len(us_u),
         "krCount": len(kr_u),
         "passedCount": int(len(screen_df)),
+        "alignedCount": int(len(aligned_df)),
         "earlyCount": int(len(early_df)),
         "failedCount": int(len(failed_all)),
         "elapsedSec": elapsed,
@@ -130,6 +134,7 @@ def _build_payload(
         },
         "top20": _to_records(top20_ai),
         "top50": _to_records(top50_df),
+        "alignedBreakouts": _to_records(aligned_ai),
         "earlyBreakouts": _to_records(early_ai),
         "priceMap": price_map,
     }
@@ -137,6 +142,8 @@ def _build_payload(
     bars = int(cfg.get("chart_bars", 260))
     chart_tickers: List[str] = []
     for rec in run_doc["top50"]:
+        chart_tickers.append(rec["ticker"])
+    for rec in run_doc["alignedBreakouts"]:
         chart_tickers.append(rec["ticker"])
     for rec in run_doc["earlyBreakouts"]:
         chart_tickers.append(rec["ticker"])
@@ -148,9 +155,9 @@ def _build_payload(
             charts[t] = serialize_chart(ohlcv_cache[t], bars=bars)
 
     print(
-        f"[DONE] Scan {scan_date} in {elapsed}s | Passed {len(screen_df)} | Early {len(early_df)} | "
+        f"[DONE] Scan {scan_date} in {elapsed}s | Passed {len(screen_df)} | Aligned {len(aligned_df)} | Early {len(early_df)} | "
         f"TOP20={len(run_doc['top20'])} | TOP50={len(run_doc['top50'])} | "
-        f"EARLY={len(run_doc['earlyBreakouts'])} | Charts={len(charts)}"
+        f"ALIGNED={len(run_doc['alignedBreakouts'])} | EARLY={len(run_doc['earlyBreakouts'])} | Charts={len(charts)}"
     )
     return run_doc, charts
 

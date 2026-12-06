@@ -19,6 +19,7 @@ import {
   Briefcase,
   Calendar,
   Flame,
+  Layers,
   LogOut,
   Search,
   Settings2,
@@ -44,7 +45,7 @@ import { DetailPanel } from "./components/DetailPanel";
 import { PortfolioView } from "./components/PortfolioView";
 import { PortfolioModal } from "./components/PortfolioModal";
 
-type ActiveTab = "TOP20" | "TOP50" | "EARLY" | "PORTFOLIO";
+type ActiveTab = "TOP20" | "TOP50" | "ALIGNED" | "EARLY" | "PORTFOLIO";
 
 const DEFAULT_SETTINGS: UserSettings = {
   totalEquityKrw: 264_000_000,
@@ -194,7 +195,11 @@ export default function App() {
 
   const knownCandidates = useMemo(() => {
     if (!currentRun) return [];
-    return [...currentRun.top50, ...(currentRun.earlyBreakouts ?? [])];
+    return [
+      ...currentRun.top50,
+      ...(currentRun.alignedBreakouts ?? []),
+      ...(currentRun.earlyBreakouts ?? []),
+    ];
   }, [currentRun]);
 
   const candidateMap = useMemo(() => {
@@ -250,7 +255,9 @@ export default function App() {
         ? currentRun.top20
         : tab === "TOP50"
           ? currentRun.top50
-          : (currentRun.earlyBreakouts ?? []);
+          : tab === "ALIGNED"
+            ? (currentRun.alignedBreakouts ?? [])
+            : (currentRun.earlyBreakouts ?? []);
     const q = searchText.trim().toLowerCase();
 
     const list = base.filter((c) => {
@@ -269,11 +276,13 @@ export default function App() {
 
   const signalCounts = useMemo(() => {
     const src = currentRun?.top50 ?? [];
+    const alignedSrc = currentRun?.alignedBreakouts ?? [];
     const earlySrc = currentRun?.earlyBreakouts ?? [];
     return {
       breakout: src.filter((c) => c.signal === "BREAKOUT").length,
       watch: src.filter((c) => c.signal === "WATCH").length,
       pullback: src.filter((c) => c.signal === "TREND_PULLBACK").length,
+      aligned: alignedSrc.length,
       early: earlySrc.length,
     };
   }, [currentRun]);
@@ -293,6 +302,7 @@ export default function App() {
         pos.signal === "BREAKOUT" ||
         pos.signal === "WATCH" ||
         pos.signal === "TREND_PULLBACK" ||
+        pos.signal === "ALIGNED_10D" ||
         pos.signal === "EARLY_1W" ||
         pos.signal === "EARLY_1M"
           ? pos.signal
@@ -320,6 +330,8 @@ export default function App() {
       setSelectedCandidate(currentRun.top20[0] ?? null);
     } else if (nextTab === "TOP50") {
       setSelectedCandidate(currentRun.top50[0] ?? null);
+    } else if (nextTab === "ALIGNED") {
+      setSelectedCandidate((currentRun.alignedBreakouts ?? [])[0] ?? null);
     } else if (nextTab === "EARLY") {
       setSelectedCandidate((currentRun.earlyBreakouts ?? [])[0] ?? null);
     } else if (nextTab === "PORTFOLIO" && positions.length > 0) {
@@ -703,6 +715,18 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    onClick={() => handleTabChange("ALIGNED")}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      tab === "ALIGNED"
+                        ? "bg-[#06B6D4] text-[#0F172A]"
+                        : "text-[#67E8F9] hover:text-[#F8FAFC]"
+                    }`}
+                  >
+                    <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>정배열 돌파 ({signalCounts.aligned})</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleTabChange("EARLY")}
                     className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                       tab === "EARLY"
@@ -795,6 +819,24 @@ export default function App() {
                 />
               </label>
             </section>
+
+            {/* Aligned 10D Breakout Notice */}
+            {tab === "ALIGNED" && (
+              <div className="rounded-xl border border-[#06B6D4]/40 bg-[#06B6D4]/10 px-4 py-3 flex items-start gap-3 text-xs text-[#CFFAFE]">
+                <Layers className="h-4 w-4 text-[#22D3EE] shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="space-y-1">
+                  <div>
+                    <strong className="text-[#67E8F9]">정배열 돌파 트랙 (최근 10거래일 내 EMA 10 &gt; 20 &gt; 50 신규 완성):</strong>{" "}
+                    선제 돌파 구간을 지나 3대 이동평균선이 모두 정배열을 완성하며 주가가 그 위에 안착한 종목을 최신 완성순(1일차 우선)으로 모았습니다.
+                  </div>
+                  {currentRun.alignedBreakouts === undefined && (
+                    <div className="text-[11px] text-[#FBBF24]">
+                      현재 선택된 스캔 일자({currentRun.scanDate})는 정배열 돌파 트랙 도입 이전 데이터입니다. GitHub Actions 스크리너를 한 번 실행하면 자동 적재됩니다.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Early Breakout Risk Notice */}
             {tab === "EARLY" && (
