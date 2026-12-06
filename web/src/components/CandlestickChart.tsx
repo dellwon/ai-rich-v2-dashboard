@@ -5,11 +5,42 @@ import {
   LineStyle,
   createChart,
   type IChartApi,
+  type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
 import { RotateCcw } from "lucide-react";
 import type { Candidate, ChartBar } from "../types";
 import { formatPrice } from "../lib/sizing";
+
+function formatShortKoDate(input: string | Time): string {
+  let y: number;
+  let m: number;
+  let d: number;
+
+  if (typeof input === "number") {
+    const dt = new Date(input * 1000);
+    y = dt.getUTCFullYear();
+    m = dt.getUTCMonth() + 1;
+    d = dt.getUTCDate();
+  } else if (typeof input === "string") {
+    const parts = input.slice(0, 10).split("-");
+    if (parts.length !== 3) return input;
+    y = Number(parts[0]);
+    m = Number(parts[1]);
+    d = Number(parts[2]);
+  } else {
+    y = input.year;
+    m = input.month;
+    d = input.day;
+  }
+
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
+    return String(input);
+  }
+  const dd = String(d).padStart(2, "0");
+  const yy = String(y).slice(-2);
+  return `${m}월 ${dd} '${yy}`;
+}
 
 interface CandlestickChartProps {
   candidate: Candidate;
@@ -37,6 +68,10 @@ export function CandlestickChart({ candidate, bars, loading, avgBuyPrice }: Cand
         textColor: "#94A3B8",
         fontFamily: '"Fira Code", monospace',
         fontSize: 11,
+      },
+      localization: {
+        locale: "ko-KR",
+        timeFormatter: (time: Time) => formatShortKoDate(time),
       },
       grid: {
         vertLines: { color: "rgba(51, 65, 85, 0.35)" },
@@ -203,7 +238,7 @@ export function CandlestickChart({ candidate, bars, loading, avgBuyPrice }: Cand
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-num">
           {displayBar ? (
             <>
-              <span className="text-[#94A3B8]">{displayBar.time}</span>
+              <span className="text-[#94A3B8]">{formatShortKoDate(displayBar.time)}</span>
               <span>
                 O <strong className="text-[#F8FAFC]">{formatPrice(displayBar.open, candidate.market)}</strong>
               </span>

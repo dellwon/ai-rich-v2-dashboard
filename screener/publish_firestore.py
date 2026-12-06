@@ -134,7 +134,7 @@ def _build_payload(
         "priceMap": price_map,
     }
 
-    bars = int(cfg.get("chart_bars", 252))
+    bars = int(cfg.get("chart_bars", 260))
     chart_tickers: List[str] = []
     for rec in run_doc["top50"]:
         chart_tickers.append(rec["ticker"])
