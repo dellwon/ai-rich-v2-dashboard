@@ -61,14 +61,14 @@ function SignalBadge({ signal }: { signal: SignalType }) {
 
 function GradeStars({ grade }: { grade?: string }) {
   const filled = grade?.includes("★★★") ? 3 : grade?.includes("★★") ? 2 : grade?.includes("★") ? 1 : 0;
-  if (filled === 0) return <span className="text-xs text-[#64748B]">-</span>;
+  if (filled === 0) return <span className="text-[10px] text-[#64748B]">AI -</span>;
   const label = filled === 3 ? "최우선" : filled === 2 ? "관심" : "대기";
   return (
-    <span className="inline-flex items-center gap-0.5" title={grade}>
+    <span className="inline-flex items-center gap-0.5 whitespace-nowrap" title={grade}>
       {[1, 2, 3].map((i) => (
         <Star
           key={i}
-          className={`h-3.5 w-3.5 ${
+          className={`h-3 w-3 shrink-0 ${
             i <= filled ? "fill-[#F59E0B] text-[#F59E0B]" : "text-[#334155]"
           }`}
           aria-hidden="true"
@@ -123,14 +123,18 @@ export function ScreenerTable({
             <tr className="border-b border-[#334155] bg-[#0F172A] text-[11px] font-medium text-[#94A3B8]">
               <th className="py-2.5 px-3 w-12">{renderSortBtn("rank", "#")}</th>
               <th className="py-2.5 px-3">종목</th>
-              <th className="py-2.5 px-3">신호</th>
+              <th className="py-2.5 px-3 whitespace-nowrap">
+                <div className="inline-flex items-center gap-1">
+                  <span>신호 /</span>
+                  {renderSortBtn("ai_score", "AI등급")}
+                </div>
+              </th>
               <th className="py-2.5 px-3 text-right">진입가</th>
               <th className="py-2.5 px-3 text-right">1차/2차 손절</th>
               <th className="py-2.5 px-3 text-right">2R 목표</th>
               <th className="py-2.5 px-3 text-right">권장수량</th>
               <th className="py-2.5 px-3 text-right">{renderSortBtn("vol_ratio", "거래량")}</th>
               <th className="py-2.5 px-3 text-right">{renderSortBtn("ret60_pct", "60D")}</th>
-              <th className="py-2.5 px-3 text-center">{renderSortBtn("ai_score", "AI등급")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#334155]/60">
@@ -188,7 +192,10 @@ export function ScreenerTable({
                     </div>
                   </td>
                   <td className="py-2.5 px-3">
-                    <SignalBadge signal={c.signal} />
+                    <div className="flex flex-col items-start gap-1">
+                      <SignalBadge signal={c.signal} />
+                      <GradeStars grade={c.ai_grade} />
+                    </div>
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono-num text-[#F8FAFC] font-medium">
                     {formatPrice(c.entry, c.market)}
@@ -212,9 +219,6 @@ export function ScreenerTable({
                     }`}
                   >
                     {c.ret60_pct >= 0 ? `+${c.ret60_pct.toFixed(1)}%` : `${c.ret60_pct.toFixed(1)}%`}
-                  </td>
-                  <td className="py-2.5 px-3 text-center">
-                    <GradeStars grade={c.ai_grade} />
                   </td>
                 </tr>
               );

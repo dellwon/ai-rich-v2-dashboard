@@ -51,6 +51,7 @@ export function CandlestickChart({ candidate, bars, loading, avgBuyPrice }: Cand
       timeScale: {
         borderColor: "#334155",
         timeVisible: false,
+        rightOffset: 4,
       },
     });
     chartRef.current = chart;
@@ -119,15 +120,15 @@ export function CandlestickChart({ candidate, bars, loading, avgBuyPrice }: Cand
       bars.filter((b) => b.ema50 !== null).map((b) => ({ time: toTs(b.time), value: b.ema50 as number })),
     );
 
-    // Key price levels: Entry, Stop 1, Stop 2, Target 2R (+ optional My Avg Buy Price)
+    // Key price levels: keep lines clean so the latest candle & right-axis last price stay unobstructed
     if (candidate.target_2r > 0) {
       candleSeries.createPriceLine({
         price: candidate.target_2r,
         color: "#22C55E",
         lineWidth: 1,
         lineStyle: LineStyle.Solid,
-        axisLabelVisible: true,
-        title: "2R 목표",
+        axisLabelVisible: false,
+        title: "",
       });
     }
     if (candidate.entry > 0) {
@@ -136,8 +137,8 @@ export function CandlestickChart({ candidate, bars, loading, avgBuyPrice }: Cand
         color: "#38BDF8",
         lineWidth: 1,
         lineStyle: LineStyle.Solid,
-        axisLabelVisible: true,
-        title: "진입가",
+        axisLabelVisible: false,
+        title: "",
       });
     }
     if (avgBuyPrice && avgBuyPrice > 0) {
@@ -146,8 +147,8 @@ export function CandlestickChart({ candidate, bars, loading, avgBuyPrice }: Cand
         color: "#C084FC",
         lineWidth: 2,
         lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: "내 매입가",
+        axisLabelVisible: false,
+        title: "",
       });
     }
     if (candidate.stop_1 > 0) {
@@ -156,8 +157,8 @@ export function CandlestickChart({ candidate, bars, loading, avgBuyPrice }: Cand
         color: "#F59E0B",
         lineWidth: 1,
         lineStyle: LineStyle.Dotted,
-        axisLabelVisible: true,
-        title: "1차손절",
+        axisLabelVisible: false,
+        title: "",
       });
     }
     if (candidate.stop_2 > 0) {
@@ -166,8 +167,8 @@ export function CandlestickChart({ candidate, bars, loading, avgBuyPrice }: Cand
         color: "#EF4444",
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: "2차손절",
+        axisLabelVisible: false,
+        title: "",
       });
     }
 
@@ -224,10 +225,10 @@ export function CandlestickChart({ candidate, bars, loading, avgBuyPrice }: Cand
         <div className="flex items-center gap-3">
           <div className="hidden sm:flex items-center gap-2 text-[10px]">
             <span className="inline-flex items-center gap-1 text-[#22C55E]">
-              <span className="h-0.5 w-3 bg-[#22C55E]" /> EMA10
+              <span className="h-0.5 w-3 border-t border-dashed border-[#22C55E]" /> EMA10
             </span>
             <span className="inline-flex items-center gap-1 text-[#F59E0B]">
-              <span className="h-0.5 w-3 bg-[#F59E0B]" /> EMA20
+              <span className="h-0.5 w-3 border-t border-dashed border-[#F59E0B]" /> EMA20
             </span>
             <span className="inline-flex items-center gap-1 text-[#EF4444]">
               <span className="h-0.5 w-3 bg-[#EF4444]" /> EMA50
@@ -243,6 +244,40 @@ export function CandlestickChart({ candidate, bars, loading, avgBuyPrice }: Cand
             <span>초기화</span>
           </button>
         </div>
+      </div>
+
+      {/* Price-level Legend Bar (keeps right price axis & latest candle unobstructed) */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 border-b border-[#334155]/60 bg-[#0B1020] text-[10px] font-mono-num">
+        {candidate.target_2r > 0 && (
+          <span className="inline-flex items-center gap-1 text-[#4ADE80]">
+            <span className="h-0.5 w-3 bg-[#22C55E]" />
+            2R 목표 {formatPrice(candidate.target_2r, candidate.market)}
+          </span>
+        )}
+        {candidate.entry > 0 && (
+          <span className="inline-flex items-center gap-1 text-[#7DD3FC]">
+            <span className="h-0.5 w-3 bg-[#38BDF8]" />
+            진입가 {formatPrice(candidate.entry, candidate.market)}
+          </span>
+        )}
+        {avgBuyPrice && avgBuyPrice > 0 && (
+          <span className="inline-flex items-center gap-1 text-[#D8B4FE]">
+            <span className="h-0.5 w-3 border-t-2 border-dashed border-[#C084FC]" />
+            내 매입가 {formatPrice(avgBuyPrice, candidate.market)}
+          </span>
+        )}
+        {candidate.stop_1 > 0 && (
+          <span className="inline-flex items-center gap-1 text-[#FBBF24]">
+            <span className="h-0.5 w-3 border-t border-dotted border-[#F59E0B]" />
+            1차손절 {formatPrice(candidate.stop_1, candidate.market)}
+          </span>
+        )}
+        {candidate.stop_2 > 0 && (
+          <span className="inline-flex items-center gap-1 text-[#F87171]">
+            <span className="h-0.5 w-3 border-t border-dashed border-[#EF4444]" />
+            2차손절 {formatPrice(candidate.stop_2, candidate.market)}
+          </span>
+        )}
       </div>
 
       {loading ? (
