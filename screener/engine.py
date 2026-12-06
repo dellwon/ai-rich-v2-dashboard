@@ -233,7 +233,7 @@ def extract_price_snapshot(df: pd.DataFrame) -> Optional[dict]:
     }
 
 
-def serialize_chart(df: pd.DataFrame, bars: int = 140) -> List[dict]:
+def serialize_chart(df: pd.DataFrame, bars: int = 252) -> List[dict]:
     """Serialize trailing OHLCV + EMA10/20/50 for lightweight-charts."""
     d = add_indicators(df).tail(bars)
     out: List[dict] = []
