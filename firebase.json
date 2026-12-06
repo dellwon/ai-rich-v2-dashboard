@@ -25,10 +25,11 @@
   "auth": {
     "providers": {
       "googleSignIn": {
-        "oAuthBrandDisplayName": "AI Rich v2 Dashboard",
+        "oAuthBrandDisplayName": "Triple EMA Ignition",
         "supportEmail": "dellwon@gmail.com",
         "authorizedRedirectUris": [
           "https://ai-rich-v2-dashboard.firebaseapp.com/__/auth/handler",
+          "https://ema3.wealth-podium.com/__/auth/handler",
           "http://localhost:5173"
         ]
       }

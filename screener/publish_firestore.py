@@ -155,7 +155,59 @@ def _build_payload(
     return run_doc, charts
 
 
-def publish_to_firestore(run_doc: Dict[str, Any], charts: Dict[str, list]) -> None:
+def _delete_refs_in_batches(db, doc_refs: list) -> int:
+    """Delete Firestore DocumentReferences in chunks under the 500-op batch limit."""
+    deleted = 0
+    for i in range(0, len(doc_refs), 400):
+        chunk = doc_refs[i : i + 400]
+        batch = db.batch()
+        for ref in chunk:
+            batch.delete(ref)
+        batch.commit()
+        deleted += len(chunk)
+    return deleted
+
+
+def cleanup_old_runs(db, retain_charts: int = 30, retain_runs: int = 180) -> Dict[str, int]:
+    """Dual-tier Firestore retention policy:
+    - Latest `retain_charts` trading runs: keep run doc + all chart subcollection docs.
+    - `retain_charts + 1` .. `retain_runs`: keep run doc, delete chart subcollection docs.
+    - Older than `retain_runs`: delete both chart subcollection docs and the run doc.
+    """
+    keep_charts = max(1, int(retain_charts))
+    keep_runs = max(keep_charts, int(retain_runs))
+
+    run_refs = sorted(
+        list(db.collection("screener_runs").list_documents()),
+        key=lambda ref: str(ref.id),
+        reverse=True,
+    )
+
+    chart_refs_to_delete = []
+    run_refs_to_delete = []
+
+    for idx, run_ref in enumerate(run_refs):
+        if idx < keep_charts:
+            continue
+        chart_refs_to_delete.extend(list(run_ref.collection("charts").list_documents()))
+        if idx >= keep_runs:
+            run_refs_to_delete.append(run_ref)
+
+    deleted_charts = _delete_refs_in_batches(db, chart_refs_to_delete)
+    deleted_runs = _delete_refs_in_batches(db, run_refs_to_delete)
+
+    print(
+        f"[CLEANUP] Retention: {keep_charts} chart runs / {keep_runs} run docs | "
+        f"Total runs={len(run_refs)} | Deleted {deleted_charts} chart docs, {deleted_runs} run docs."
+    )
+    return {"deleted_charts": deleted_charts, "deleted_runs": deleted_runs}
+
+
+def publish_to_firestore(
+    run_doc: Dict[str, Any],
+    charts: Dict[str, list],
+    cfg: dict | None = None,
+) -> None:
     db = _init_firestore_db()
     scan_date = run_doc["scanDate"]
     run_ref = db.collection("screener_runs").document(scan_date)
@@ -172,6 +224,13 @@ def publish_to_firestore(run_doc: Dict[str, Any], charts: Dict[str, list]) -> No
         batch.commit()
     print(f"[FIREBASE] Published screener_runs/{scan_date} (+ {len(charts)} charts) to Firestore.")
 
+    active_cfg = cfg if cfg is not None else DEFAULT_CONFIG
+    cleanup_old_runs(
+        db,
+        retain_charts=int(active_cfg.get("retain_chart_runs", 30)),
+        retain_runs=int(active_cfg.get("retain_run_docs", 180)),
+    )
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run RichSheet v2 Screener and publish to Firestore.")
@@ -180,8 +239,9 @@ def main() -> None:
     parser.add_argument("--no-news", action="store_true", help="Skip Yahoo Finance news lookup")
     args = parser.parse_args()
 
+    cfg = dict(DEFAULT_CONFIG)
     run_doc, charts = _build_payload(
-        dict(DEFAULT_CONFIG),
+        cfg,
         fetch_news=not args.no_news,
         sync_portfolio=not args.dry_run,
     )
@@ -194,7 +254,7 @@ def main() -> None:
         print(f"[JSON] Wrote snapshot to {args.output_json}")
 
     if not args.dry_run:
-        publish_to_firestore(run_doc, charts)
+        publish_to_firestore(run_doc, charts, cfg=cfg)
 
 
 if __name__ == "__main__":

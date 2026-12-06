@@ -121,7 +121,7 @@ export default function App() {
       setRunsLoading(true);
       setRunsError(null);
       try {
-        const q = query(collection(db, "screener_runs"), orderBy("scanDate", "desc"), limit(14));
+        const q = query(collection(db, "screener_runs"), orderBy("scanDate", "desc"), limit(30));
         const snap = await getDocs(q);
         const list = snap.docs.map((d) => d.data() as ScreenerRun);
         if (!cancelled) {
@@ -448,13 +448,13 @@ export default function App() {
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h1 className="text-base font-bold tracking-tight">부자시트 v2</h1>
+                <h1 className="text-base font-bold tracking-tight">Triple EMA Ignition</h1>
                 <span className="rounded border border-[#334155] bg-[#0E1223] px-1.5 py-0.5 text-[10px] font-mono-num text-[#94A3B8]">
-                  ARCH-PORT-001
+                  EMA 10·20·50
                 </span>
               </div>
               <p className="text-[11px] text-[#94A3B8]">
-                S&amp;P500 · NASDAQ100 · ETF · KOSPI 50 멀티마켓 추세 스크리너
+                부자시트 v2 · S&amp;P500 · NASDAQ100 · ETF · KOSPI 50 3중 이평선 돌파 스크리너
               </p>
             </div>
           </div>

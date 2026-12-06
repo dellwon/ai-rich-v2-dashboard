@@ -24,10 +24,10 @@ export function AuthGate({
           </div>
           <div>
             <h1 className="text-xl font-bold tracking-tight text-[#F8FAFC]">
-              RichSheet v2
+              Triple EMA Ignition
             </h1>
             <p className="text-xs text-[#94A3B8]">
-              부자시트 v2 · 멀티마켓 추세 &amp; AI 스크리너 관제탑
+              부자시트 v2 · EMA 10/20/50 3중 돌파 AI 스크리너
             </p>
           </div>
         </div>
@@ -84,7 +84,7 @@ export function AuthGate({
         </button>
 
         <p className="mt-5 text-[11px] text-center text-[#94A3B8]">
-          ARCH-PORT-001 · EMA 10/20/50 · S&amp;P500 + NDX100 + ETF + KOSPI 50
+          ema3.wealth-podium.com · EMA 10/20/50 · S&amp;P500 + NDX100 + ETF + KOSPI 50
         </p>
       </div>
     </main>

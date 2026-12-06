@@ -21,4 +21,6 @@ DEFAULT_CONFIG: dict = {
     "regime_factor": {"RISK_ON": 1.0, "CAUTION": 0.5, "RISK_OFF": 0.25},
     "chunk": 50,
     "chart_bars": 140,
+    "retain_chart_runs": 30,
+    "retain_run_docs": 180,
 }

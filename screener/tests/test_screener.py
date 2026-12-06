@@ -8,6 +8,7 @@ from screener.ai_opinion import annotate_quant_opinions, quant_baseline_opinion
 from screener.config import DEFAULT_CONFIG
 from screener.engine import evaluate, evaluate_early_breakout, extract_price_snapshot, serialize_chart
 from screener.market_data import detect_leverage, to_num
+from screener.publish_firestore import cleanup_old_runs
 
 
 def _make_breakout_df(n: int = 120) -> pd.DataFrame:
@@ -155,3 +156,68 @@ def test_price_snapshot_and_early_ai_opinion():
     assert len(early_df) == 1
     assert "0.5x" in early_df.iloc[0]["ai_opinion"]
     assert early_df.iloc[0]["ai_score"] >= 65
+
+
+def test_cleanup_old_runs_dual_retention():
+    class _FakeDocRef:
+        def __init__(self, doc_id: str, charts: dict[str, "_FakeDocRef"] | None = None):
+            self.id = doc_id
+            self._charts = charts if charts is not None else {}
+
+        def collection(self, name: str):
+            assert name == "charts"
+            return _FakeCollection(self._charts)
+
+    class _FakeCollection:
+        def __init__(self, store: dict[str, _FakeDocRef]):
+            self._store = store
+
+        def list_documents(self):
+            return list(self._store.values())
+
+    class _FakeBatch:
+        def __init__(self, deleted_log: list[_FakeDocRef]):
+            self._deleted_log = deleted_log
+            self._ops: list[_FakeDocRef] = []
+
+        def delete(self, ref: _FakeDocRef):
+            self._ops.append(ref)
+
+        def commit(self):
+            self._deleted_log.extend(self._ops)
+            self._ops.clear()
+
+    class _FakeDB:
+        def __init__(self, runs: dict[str, _FakeDocRef]):
+            self._runs = runs
+            self.deleted_refs: list[_FakeDocRef] = []
+
+        def collection(self, name: str):
+            assert name == "screener_runs"
+            return _FakeCollection(self._runs)
+
+        def batch(self):
+            return _FakeBatch(self.deleted_refs)
+
+    dates = ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"]
+    runs = {
+        d: _FakeDocRef(d, {"AAPL": _FakeDocRef(f"{d}:AAPL"), "NVDA": _FakeDocRef(f"{d}:NVDA")})
+        for d in dates
+    }
+    db = _FakeDB(runs)
+
+    stats = cleanup_old_runs(db, retain_charts=2, retain_runs=4)
+    deleted_ids = {ref.id for ref in db.deleted_refs}
+
+    assert stats == {"deleted_charts": 6, "deleted_runs": 1}
+    # Latest 2 runs (11-05, 11-04): untouched
+    assert "2026-11-05" not in deleted_ids
+    assert "2026-11-04" not in deleted_ids
+    assert "2026-11-05:AAPL" not in deleted_ids
+    assert "2026-11-04:NVDA" not in deleted_ids
+    # Middle runs (11-03, 11-02): charts deleted, run docs retained
+    assert "2026-11-03" not in deleted_ids
+    assert "2026-11-02" not in deleted_ids
+    assert {"2026-11-03:AAPL", "2026-11-03:NVDA", "2026-11-02:AAPL", "2026-11-02:NVDA"}.issubset(deleted_ids)
+    # Oldest run (11-01): both charts and run doc deleted
+    assert {"2026-11-01", "2026-11-01:AAPL", "2026-11-01:NVDA"}.issubset(deleted_ids)
