@@ -12,6 +12,7 @@
 | **목적** | 약 650종목 중 선별된 후보군 빠르게 비교·필터링 | 매수/추매/청산 결정 직전 **단일 종목 정밀 검증** |
 | **실행 시점** | 평일 장 마감 후 1회 자동 배치 | 사용자가 특정 종목을 선택해 요청할 때 (또는 관심종목 배치) |
 | **대상 범위** | TOP 20, ALIGNED(15), EARLY(15), 보유종목 전체 | 사용자가 선택한 1개 종목 (`DetailPanel` / `PortfolioView`) |
+| **권장 모델 (2-Tier)** | **`gemini-3.5-flash-lite`** (`minimal` thinking · 초고속/고효율) | **`gemini-4-hydrogen`** (`medium`~`high` thinking · 정밀 추론) |
 | **분석 깊이** | 요약 · 촉매 · 경계 포인트 (3~4줄) | 6대 영역 정밀 리포트 (GO/WAIT/SKIP 판정, 반론, 체크리스트) |
 | **입력 컨텍스트** | 기술 지표 + 최근 뉴스 헤드라인 3건 | 차트 추세(EMA/거래량 프로파일) + 뉴스 + 실적/공시 + 계좌 사이징/보유 현황 |
 
@@ -34,7 +35,7 @@
    - `DetailPanel`의 버튼 클릭 시 클립보드 복사 + 토스트 피드백.
 2. **브라우저 BYOK (Bring Your Own Key) 실시간 Gemini 분석**:
    - 설정 패널에 소유자 본인의 Gemini API Key 입력란 추가 (Firestore에 저장하지 않고 **브라우저 `localStorage`에만 저장**).
-   - 기본 모델은 `gemini-4-hydrogen` 또는 `gemini-3.8-flash` 선택 가능, 선택적으로 `tools: [{ google_search: {} }]` (Google Search Grounding) 활성화로 **실적 발표일·최신 악재/호재·밸류에이션 컨센서스**까지 실시간 조회.
+   - 기본 모델은 심층 추론용 **`gemini-4-hydrogen`**(`thinkingLevel: "medium"` 또는 `"high"`, 대안 `gemini-3.8-flash`)을 사용하고, 선택적으로 `tools: [{ google_search: {} }]` (Google Search Grounding) 활성화로 **실적 발표일·최신 악재/호재·밸류에이션 컨센서스**까지 실시간 조회.
    - 동일 날짜(`scanDate`) + 동일 티커 결과는 `sessionStorage`/`localStorage`에 캐싱해 중복 토큰 낭비를 차단.
 
 ### Phase 2: 관심종목(Watchlist) 기반 GitHub Actions 자동 심층 리포트 (월 $0)
@@ -148,7 +149,8 @@ match /user_watchlists/{uid}/items/{ticker} {
 - 키 구조: `deep_analysis:{scanDate}:{ticker}:{model}`
 - 동일 거래일 스캔 데이터(`scanDate`) 기준 이미 생성된 리포트가 있으면 재호출하지 않고 캐시에서 즉시 반환(수동 **「강제 재분석」** 버튼만 예외).
 
-### 3) 예상 비용 (Gemini 4 Hydrogen / 3.8 Flash 기준)
-- **종목 1회 심층 분석 토큰량**: 입력 약 1,500~2,500 tokens + 출력 약 1,000 tokens.
-- **Phase 1(BYOK) / Phase 2(Watchlist ≤ 10종목)**: 하루 5~10회 수준으로 Gemini 무료 티어(분당/일일 요청 제한) 내 **월 $0** 운용 가능.
-- **유료 API 전환 시에도**: `gemini-4-hydrogen` / `gemini-3.5-flash-lite` 기준 월 300회 심층 분석 시 소액(월 수 달러 이하) 수준으로 비용 예측이 안정적이다.
+### 3) 예상 비용 (2-Tier 모델 라우팅 기준)
+- **1차 배치 (`gemini-3.5-flash-lite`)**: 대량 후보 일괄 요약용 — 무료 티어 RPM/일일 한도가 넉넉하고 유료 단가도 가장 저렴.
+- **2차 심층 분석 (`gemini-4-hydrogen`)**: 종목 1회 심층 분석 토큰량(입력 약 1,500~2,500 + 출력/추론 약 1,500 tokens).
+- **Phase 1(BYOK) / Phase 2(Watchlist ≤ 10종목)**: 하루 5~10회 수준으로 Gemini 무료 티어 내 **월 $0** 운용 가능.
+- **유료 API 전환 시에도**: 1차 배치는 `gemini-3.5-flash-lite`, 매수 직전 종목만 `gemini-4-hydrogen`으로 분리 호출하므로 비용 예측이 매우 안정적이다.

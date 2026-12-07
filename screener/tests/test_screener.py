@@ -554,10 +554,12 @@ def test_generate_ai_opinions_model_404_fallback(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
     monkeypatch.setattr("screener.ai_opinion.time.sleep", lambda _s: None)
     tried_urls: list[str] = []
+    captured_thinking: list[dict] = []
 
     def _fake_404_then_fallback(url, headers=None, json=None, timeout=None):
         tried_urls.append(url)
-        if "gemini-4-hydrogen" in url:
+        captured_thinking.append((json or {}).get("generationConfig", {}).get("thinkingConfig"))
+        if "gemini-3.5-flash-lite" in url:
             return _FakeGeminiResp(404, {"error": {"message": "Model no longer available"}})
         return _FakeGeminiResp(
             200,
@@ -590,8 +592,10 @@ def test_generate_ai_opinions_model_404_fallback(monkeypatch):
         fetch_news=False,
     )
     assert len(tried_urls) == 2
-    assert "gemini-4-hydrogen" in tried_urls[0]
+    assert "gemini-3.5-flash-lite" in tried_urls[0]
+    assert captured_thinking[0] == {"thinkingLevel": "minimal"}
     assert "gemini-3.8-flash" in tried_urls[1]
+    assert captured_thinking[1] == {"thinkingLevel": "low"}
     assert ai_source == "Gemini API (gemini-3.8-flash)"
     assert reason == ""
     assert briefing == "폴백 모델 성공 브리핑"

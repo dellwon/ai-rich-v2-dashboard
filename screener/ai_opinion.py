@@ -228,17 +228,17 @@ def _resolve_gemini_models(cfg: dict) -> List[str]:
     env_model = os.environ.get("GEMINI_MODEL", "").strip()
     if env_model:
         raw_candidates.append(env_model)
-    primary = str(cfg.get("gemini_model", "gemini-4-hydrogen")).strip()
+    primary = str(cfg.get("gemini_model", "gemini-3.5-flash-lite")).strip()
     if primary:
         raw_candidates.append(primary)
-    fallbacks = cfg.get("gemini_fallback_models", ["gemini-3.8-flash", "gemini-3.5-flash-lite"])
+    fallbacks = cfg.get("gemini_fallback_models", ["gemini-3.8-flash", "gemini-4-hydrogen"])
     if isinstance(fallbacks, (list, tuple)):
         for m in fallbacks:
             ms = str(m).strip()
             if ms:
                 raw_candidates.append(ms)
     if not raw_candidates:
-        raw_candidates = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+        raw_candidates = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]
     return list(dict.fromkeys(raw_candidates))
 
 
@@ -247,6 +247,8 @@ def _initial_thinking_config(model: str) -> Optional[dict]:
     m = model.lower()
     if "2.5" in m:
         return {"thinkingBudget": 0}
+    if "flash-lite" in m:
+        return {"thinkingLevel": "minimal"}
     if "3." in m or "4-" in m:
         return {"thinkingLevel": "low"}
     return None
