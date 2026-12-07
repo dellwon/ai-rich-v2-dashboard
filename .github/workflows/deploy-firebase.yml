@@ -1,0 +1,58 @@
+name: Deploy Firebase Hosting & Rules
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "web/**"
+      - "firestore.rules"
+      - "firestore.indexes.json"
+      - "firebase.json"
+      - ".github/workflows/deploy-firebase.yml"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "배포 대상"
+        required: true
+        type: choice
+        default: "firestore:rules,hosting"
+        options:
+          - "firestore:rules,hosting"
+          - "hosting"
+          - "firestore:rules"
+
+concurrency:
+  group: firebase-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "web/package-lock.json"
+
+      - name: Install & Build Frontend
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.target != 'firestore:rules' }}
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+
+      - name: Authenticate with Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+
+      - name: Deploy to Firebase
+        env:
+          DEPLOY_TARGET: ${{ github.event.inputs.target || 'firestore:rules,hosting' }}
+        run: npx -y firebase-tools@latest deploy --only "$DEPLOY_TARGET" --project ai-rich-v2-dashboard --non-interactive
