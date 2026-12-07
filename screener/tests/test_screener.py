@@ -21,7 +21,8 @@ from screener.engine import (
     serialize_chart,
 )
 from screener.market_data import detect_leverage, to_num
-from screener.publish_firestore import cleanup_old_runs
+from screener.publish_firestore import cleanup_old_runs, preserve_existing_ai_fields
+from screener.ticker_profiles import enrich_missing_profiles
 
 
 def _make_breakout_df(n: int = 120) -> pd.DataFrame:
@@ -383,8 +384,7 @@ def test_generate_ai_opinions_gemini_success_and_headers(monkeypatch):
                                     "text": (
                                         '{"briefing": "미국 위험선호 국면에서 NVDA 돌파 최우선.", '
                                         '"top3_picks": [{"ticker": "NVDA", "reason": "거래량 동반 박스 돌파 및 AI 수요 촉매"}], '
-                                        '"items": [{"ticker": "NVDA", "company_desc": "AI 데이터센터 GPU 및 CUDA 플랫폼 글로벌 1위", '
-                                        '"ai_grade": "★★★ (최우선)", '
+                                        '"items": [{"ticker": "NVDA", "ai_grade": "★★★ (최우선)", '
                                         '"ai_summary": "박스권 상단 거래량 돌파로 추세 확장 기대.", '
                                         '"ai_catalyst": "차세대 AI 서버 수요 모멘텀.", '
                                         '"ai_risk": "144달러 1차손절 이탈 시 단기 차익매물 경계."}]}'
@@ -416,7 +416,7 @@ def test_generate_ai_opinions_gemini_success_and_headers(monkeypatch):
     kr_row = df[df["ticker"] == "005930.KS"].iloc[0]
     assert nvda_row["ai_source"] == "gemini"
     assert "차세대 AI 서버" in nvda_row["ai_catalyst"]
-    assert "CUDA" in nvda_row["company_desc"]
+    assert "GPU" in nvda_row["company_desc"]
     assert kr_row["ai_source"] == "quant"
     assert kr_row["sector"] == "반도체/전자"
     assert "메모리" in kr_row["company_desc"]
@@ -463,8 +463,7 @@ def test_generate_ai_opinions_http_error_and_retry(monkeypatch):
                                 {
                                     "text": (
                                         '{"briefing": "재시도 성공 브리핑", '
-                                        '"items": [{"ticker": "NVDA", "company_desc": "AI 데이터센터 GPU 및 CUDA 플랫폼 글로벌 1위", '
-                                        '"ai_grade": "★★★ (최우선)", '
+                                        '"items": [{"ticker": "NVDA", "ai_grade": "★★★ (최우선)", '
                                         '"ai_summary": "재시도 후 돌파 의견.", '
                                         '"ai_catalyst": "AI 수요.", '
                                         '"ai_risk": "손절 준수."}]}'
@@ -631,8 +630,7 @@ def test_generate_ai_opinions_model_404_fallback(monkeypatch):
                                 {
                                     "text": (
                                         '{"briefing": "폴백 모델 성공 브리핑", '
-                                        '"items": [{"ticker": "NVDA", "company_desc": "AI 데이터센터 GPU 및 CUDA 플랫폼 글로벌 1위", '
-                                        '"ai_grade": "★★★ (최우선)", '
+                                        '"items": [{"ticker": "NVDA", "ai_grade": "★★★ (최우선)", '
                                         '"ai_summary": "폴백 모델 분석 완료.", '
                                         '"ai_catalyst": "AI 인프라 수요.", '
                                         '"ai_risk": "손절선 준수."}]}'
@@ -768,3 +766,86 @@ def test_generate_deep_report_gemini_and_fallback(monkeypatch):
     assert g_rep["confidence"] == 86
     assert g_rep["technicalDiagnosis"]["fakeoutRisk"] == "LOW"
     assert len(g_rep["bearCase"]) == 3
+
+
+def test_enrich_missing_profiles_uses_cache_and_only_calls_gemini_for_unknown(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    called_prompts: list[str] = []
+
+    def _fake_profile_post(url, headers=None, json=None, timeout=None):
+        prompt_text = json["contents"][0]["parts"][0]["text"]
+        called_prompts.append(prompt_text)
+        body = (
+            '{"items": [{"ticker": "APP", "sector": "모바일애드테크", '
+            '"desc": "AI 기반 모바일 앱 광고 매칭 및 수익화 플랫폼 선도 기업"}]}'
+        )
+        return _FakeGeminiResp(200, {"candidates": [{"content": {"parts": [{"text": body}]}}]})
+
+    monkeypatch.setattr("screener.ai_opinion.requests.post", _fake_profile_post)
+
+    existing = {
+        "CRWD": {
+            "name": "CrowdStrike",
+            "sector": "사이버보안",
+            "desc": "AI 기반 클라우드 엔드포인트 보안 플랫폼 선도 기업",
+            "source": "gemini",
+        }
+    }
+    targets = [
+        {"ticker": "CRWD", "name": "CrowdStrike", "market": "US", "sectorHint": "IT/반도체"},
+        {"ticker": "NVDA", "name": "NVIDIA", "market": "US", "sectorHint": "AI반도체"},
+        {"ticker": "APP", "name": "AppLovin", "market": "US", "sectorHint": "IT/반도체"},
+    ]
+    merged, added, err = enrich_missing_profiles(existing, targets, DEFAULT_CONFIG, use_gemini=True)
+    assert err == ""
+    assert added == 1
+    # Only APP should be sent to Gemini; CRWD is cached and NVDA is static
+    assert len(called_prompts) == 1
+    assert "APP" in called_prompts[0]
+    assert "CRWD" not in called_prompts[0]
+    assert "NVDA" not in called_prompts[0]
+    assert merged["APP"]["source"] == "gemini"
+    assert merged["APP"]["sector"] == "모바일애드테크"
+    assert merged["NVDA"]["source"] == "static"
+    assert merged["CRWD"]["source"] == "gemini"
+
+
+def test_preserve_existing_ai_fields_for_screen_only():
+    new_doc = {
+        "scanDate": "2026-12-07",
+        "aiSource": "Quant-Rule Engine (내장 정량 AI)",
+        "aiBriefing": "quant briefing",
+        "aiTop3": [{"ticker": "NVDA", "reason": "quant", "source": "quant"}],
+        "top20": [
+            {
+                "ticker": "NVDA",
+                "close": 150.0,
+                "ai_source": "quant",
+                "ai_summary": "quant summary",
+            }
+        ],
+    }
+    existing_doc = {
+        "scanDate": "2026-12-07",
+        "aiSource": "Gemini API (gemini-3.5-flash-lite)",
+        "aiBriefing": "gemini briefing",
+        "aiTop3": [{"ticker": "NVDA", "reason": "AI pick", "source": "gemini"}],
+        "deepReportTickers": ["NVDA"],
+        "top20": [
+            {
+                "ticker": "NVDA",
+                "close": 148.0,
+                "ai_source": "gemini",
+                "ai_summary": "gemini summary",
+                "ai_grade": "★★★ (최우선)",
+            }
+        ],
+    }
+    merged = preserve_existing_ai_fields(new_doc, existing_doc)
+    assert merged["aiSource"] == "Gemini API (gemini-3.5-flash-lite)"
+    assert merged["aiBriefing"] == "gemini briefing"
+    assert merged["aiTop3"][0]["source"] == "gemini"
+    assert merged["deepReportTickers"] == ["NVDA"]
+    assert merged["top20"][0]["close"] == 150.0
+    assert merged["top20"][0]["ai_source"] == "gemini"
+    assert merged["top20"][0]["ai_summary"] == "gemini summary"

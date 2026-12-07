@@ -79,6 +79,7 @@ def _build_payload(
     cfg: dict,
     fetch_news: bool = True,
     sync_portfolio: bool = True,
+    use_gemini: bool = True,
 ) -> tuple[Dict[str, Any], Dict[str, list]]:
     t0 = time.time()
     us_u, kr_u = build_universe()
@@ -104,16 +105,16 @@ def _build_payload(
     early_top_df = early_df.head(early_n).copy() if len(early_df) else early_df.copy()
 
     top20_ai, ai_source, ai_briefing, ai_fallback_reason = generate_ai_opinions(
-        top20_df, reg, cfg, fetch_news=fetch_news
+        top20_df, reg, cfg, fetch_news=fetch_news, use_gemini=use_gemini
     )
     aligned_ai, aligned_ai_cnt, _ = generate_breakout_ai_opinions(
-        aligned_top_df, "ALIGNED", reg, cfg, fetch_news=fetch_news
+        aligned_top_df, "ALIGNED", reg, cfg, fetch_news=fetch_news, use_gemini=use_gemini
     )
     early_ai, early_ai_cnt, _ = generate_breakout_ai_opinions(
-        early_top_df, "EARLY", reg, cfg, fetch_news=fetch_news
+        early_top_df, "EARLY", reg, cfg, fetch_news=fetch_news, use_gemini=use_gemini
     )
     portfolio_opinions, portfolio_briefing, portfolio_ai_cnt, _ = generate_portfolio_ai_opinions(
-        held_positions, price_map, reg, cfg, fetch_news=fetch_news
+        held_positions, price_map, reg, cfg, fetch_news=fetch_news, use_gemini=use_gemini
     )
 
     top20_gemini_cnt = (
@@ -289,14 +290,81 @@ def cleanup_old_runs(db, retain_charts: int = 30, retain_runs: int = 180) -> Dic
     }
 
 
+_PRESERVED_AI_KEYS = (
+    "ai_grade",
+    "ai_opinion",
+    "ai_summary",
+    "ai_catalyst",
+    "ai_risk",
+    "ai_source",
+    "ai_score",
+    "news_headline",
+    "news_headlines",
+)
+
+
+def preserve_existing_ai_fields(run_doc: Dict[str, Any], existing_doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Preserve prior AI opinions/briefings/top3 when re-running screen-only (--skip-ai)."""
+    if not isinstance(existing_doc, dict) or not existing_doc:
+        return run_doc
+
+    out = dict(run_doc)
+    for key in (
+        "aiSource",
+        "aiBriefing",
+        "aiTop3",
+        "aiFallbackReason",
+        "aiCoverage",
+        "portfolioBriefing",
+        "portfolioOpinions",
+        "deepReportTickers",
+    ):
+        if key in existing_doc and existing_doc[key] is not None:
+            out[key] = existing_doc[key]
+
+    for bucket in ("top20", "top50", "alignedBreakouts", "earlyBreakouts"):
+        prev_rows = existing_doc.get(bucket)
+        cur_rows = out.get(bucket)
+        if not isinstance(prev_rows, list) or not isinstance(cur_rows, list):
+            continue
+        prev_map = {
+            str(r.get("ticker", "")).strip().upper(): r
+            for r in prev_rows
+            if isinstance(r, dict) and r.get("ticker")
+        }
+        merged_rows: list[dict] = []
+        for row in cur_rows:
+            if not isinstance(row, dict):
+                merged_rows.append(row)
+                continue
+            prev = prev_map.get(str(row.get("ticker", "")).strip().upper())
+            if prev and (prev.get("ai_source") == "gemini" or prev.get("ai_summary")):
+                updated = dict(row)
+                for ak in _PRESERVED_AI_KEYS:
+                    if ak in prev and prev[ak] is not None:
+                        updated[ak] = prev[ak]
+                merged_rows.append(updated)
+            else:
+                merged_rows.append(row)
+        out[bucket] = merged_rows
+
+    return out
+
+
 def publish_to_firestore(
     run_doc: Dict[str, Any],
     charts: Dict[str, list],
     cfg: dict | None = None,
+    preserve_ai: bool = False,
 ) -> None:
     db = _init_firestore_db()
     scan_date = run_doc["scanDate"]
     run_ref = db.collection("screener_runs").document(scan_date)
+    if preserve_ai:
+        existing_snap = run_ref.get()
+        if existing_snap.exists:
+            run_doc = preserve_existing_ai_fields(run_doc, existing_snap.to_dict() or {})
+            print(f"[AI] Preserved existing AI opinions on screener_runs/{scan_date} (--skip-ai).")
     run_ref.set(run_doc)
 
     # Chunked batch-write of chart documents (safe under Firestore 500-op batch limit)
@@ -323,6 +391,11 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Skip Firestore publish")
     parser.add_argument("--output-json", type=str, default="", help="Optional path to write full JSON snapshot")
     parser.add_argument("--no-news", action="store_true", help="Skip Yahoo Finance news lookup")
+    parser.add_argument(
+        "--skip-ai",
+        action="store_true",
+        help="Skip Gemini API calls and preserve existing AI fields on same-day re-scan",
+    )
     args = parser.parse_args()
 
     cfg = dict(DEFAULT_CONFIG)
@@ -330,6 +403,7 @@ def main() -> None:
         cfg,
         fetch_news=not args.no_news,
         sync_portfolio=not args.dry_run,
+        use_gemini=not args.skip_ai,
     )
 
     if args.output_json:
@@ -340,7 +414,7 @@ def main() -> None:
         print(f"[JSON] Wrote snapshot to {args.output_json}")
 
     if not args.dry_run:
-        publish_to_firestore(run_doc, charts, cfg=cfg)
+        publish_to_firestore(run_doc, charts, cfg=cfg, preserve_ai=args.skip_ai)
 
 
 if __name__ == "__main__":

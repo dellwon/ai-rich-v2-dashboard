@@ -132,6 +132,13 @@ export interface AiTopPick {
   source?: "gemini" | "quant" | string;
 }
 
+export interface TickerProfile {
+  name?: string;
+  sector?: string;
+  desc?: string;
+  source?: string;
+}
+
 export interface WatchlistItem {
   ticker: string;
   name: string;

@@ -5,9 +5,21 @@ on:
     # Mon-Fri 22:30 UTC (Tue-Sat 07:30 KST, after US market close)
     - cron: "30 22 * * 1-5"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "실행 모드 선택"
+        required: true
+        type: choice
+        default: "full"
+        options:
+          - "full"
+          - "profiles-only"
+          - "deep-only"
+          - "screen-only"
 
 jobs:
-  screen-and-publish:
+  screen:
+    if: ${{ github.event_name == 'schedule' || github.event.inputs.mode == 'full' || github.event.inputs.mode == 'screen-only' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -31,7 +43,57 @@ jobs:
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python -m screener.publish_firestore
+          RUN_MODE: ${{ github.event.inputs.mode || 'full' }}
+        run: |
+          if [ "$RUN_MODE" = "screen-only" ]; then
+            python -m screener.publish_firestore --skip-ai
+          else
+            python -m screener.publish_firestore
+          fi
+
+  profiles:
+    needs: [screen]
+    if: ${{ always() && (needs.screen.result == 'success' || needs.screen.result == 'skipped') && (github.event_name == 'schedule' || github.event.inputs.mode == 'full' || github.event.inputs.mode == 'profiles-only') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "screener/requirements.txt"
+
+      - name: Install dependencies
+        run: pip install -r screener/requirements.txt
+
+      - name: Enrich Missing Ticker Profiles (Permanent Cache)
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python -m screener.ticker_profiles
+
+  deep-analysis:
+    needs: [screen]
+    if: ${{ always() && (needs.screen.result == 'success' || needs.screen.result == 'skipped') && (github.event_name == 'schedule' || github.event.inputs.mode == 'full' || github.event.inputs.mode == 'deep-only') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "screener/requirements.txt"
+
+      - name: Install dependencies
+        run: pip install -r screener/requirements.txt
 
       - name: Run Daily Deep Analysis Batch (Top 3 + Watchlist + Alert Holdings)
         env:

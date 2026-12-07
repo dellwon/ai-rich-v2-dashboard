@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
 import {
   collection,
@@ -41,6 +41,7 @@ import type {
   PortfolioPosition,
   ScreenerRun,
   SignalType,
+  TickerProfile,
   UserSettings,
   WatchlistItem,
 } from "./types";
@@ -106,6 +107,7 @@ export default function App() {
 
   const [positions, setPositions] = useState<PortfolioPosition[]>([]);
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
+  const [tickerProfiles, setTickerProfiles] = useState<Record<string, TickerProfile>>({});
   const [deepReportsByTicker, setDeepReportsByTicker] = useState<Record<string, DeepAnalysisReport>>({});
   const [deepDrawerOpen, setDeepDrawerOpen] = useState(false);
   const [copiedDeepPrompt, setCopiedDeepPrompt] = useState(false);
@@ -208,6 +210,18 @@ export default function App() {
       } catch {
         // Ignore if rules not deployed yet or watchlist empty
       }
+
+      try {
+        const profSnap = await getDoc(doc(db, "metadata", "ticker_profiles"));
+        if (profSnap.exists() && !cancelled) {
+          const rawProfiles = profSnap.data().profiles;
+          if (rawProfiles && typeof rawProfiles === "object") {
+            setTickerProfiles(rawProfiles as Record<string, TickerProfile>);
+          }
+        }
+      } catch {
+        // Ignore if metadata/ticker_profiles not created yet
+      }
     };
 
     loadData();
@@ -221,14 +235,27 @@ export default function App() {
     [runs, selectedDate],
   );
 
+  const enrichCandidate = useCallback(
+    (c: Candidate): Candidate => {
+      const prof = tickerProfiles[normalizeTicker(c.ticker)];
+      if (!prof) return c;
+      return {
+        ...c,
+        sector: prof.sector || c.sector,
+        company_desc: prof.desc || c.company_desc,
+      };
+    },
+    [tickerProfiles],
+  );
+
   const knownCandidates = useMemo(() => {
     if (!currentRun) return [];
     return [
       ...currentRun.top50,
       ...(currentRun.alignedBreakouts ?? []),
       ...(currentRun.earlyBreakouts ?? []),
-    ];
-  }, [currentRun]);
+    ].map(enrichCandidate);
+  }, [currentRun, enrichCandidate]);
 
   const candidateMap = useMemo(() => {
     const map = new Map<string, Candidate>();
@@ -293,7 +320,8 @@ export default function App() {
           Number(b.ai_score ?? 0) - Number(a.ai_score ?? 0) ||
           a.rank - b.rank,
       );
-      for (const cand of sorted) {
+      for (const rawCand of sorted) {
+        const cand = enrichCandidate(rawCand);
         const key = normalizeTicker(cand.ticker);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -308,7 +336,12 @@ export default function App() {
       }
     }
     return results;
-  }, [currentRun, candidateMap, deepReportsByTicker]);
+  }, [currentRun, candidateMap, deepReportsByTicker, enrichCandidate]);
+
+  const enrichedSelectedCandidate = useMemo(
+    () => (selectedCandidate ? enrichCandidate(selectedCandidate) : null),
+    [selectedCandidate, enrichCandidate],
+  );
 
   // Real-time subscription to deep_reports for the selected scanDate
   useEffect(() => {
@@ -385,8 +418,8 @@ export default function App() {
       const av = Number(a[sortKey] ?? 0);
       const bv = Number(b[sortKey] ?? 0);
       return sortAsc ? av - bv : bv - av;
-    });
-  }, [currentRun, tab, marketFilter, signalFilter, searchText, sortKey, sortAsc]);
+    }).map(enrichCandidate);
+  }, [currentRun, tab, marketFilter, signalFilter, searchText, sortKey, sortAsc, enrichCandidate]);
 
   const signalCounts = useMemo(() => {
     const src = currentRun?.top50 ?? [];
@@ -408,7 +441,7 @@ export default function App() {
     const snap = currentRun?.priceMap?.[key];
     const portOp = currentRun?.portfolioOpinions?.[key];
     const close = snap?.close ?? pos.avgPrice;
-    return {
+    return enrichCandidate({
       rank: 0,
       market: pos.market,
       ticker: pos.ticker,
@@ -441,7 +474,7 @@ export default function App() {
         pos.memo ||
         portOp?.opinion ||
         "내 포트폴리오 등록 종목입니다. 다음 일일 스크리너 실행 시 최신 종가·EMA 및 140일 일봉 차트가 자동 연동됩니다.",
-    };
+    });
   };
 
   const handleTabChange = (nextTab: ActiveTab) => {
@@ -533,12 +566,12 @@ export default function App() {
   };
 
   const handleCopyDeepPrompt = async () => {
-    if (!selectedCandidate || !currentRun) return;
-    const regime = selectedCandidate.market === "KR" ? currentRun.krRegime : currentRun.usRegime;
-    const regimeFactor = selectedCandidate.market === "KR" ? currentRun.krFactor : currentRun.usFactor;
-    const holding = holdingByTicker.get(normalizeTicker(selectedCandidate.ticker)) ?? null;
+    if (!enrichedSelectedCandidate || !currentRun) return;
+    const regime = enrichedSelectedCandidate.market === "KR" ? currentRun.krRegime : currentRun.usRegime;
+    const regimeFactor = enrichedSelectedCandidate.market === "KR" ? currentRun.krFactor : currentRun.usFactor;
+    const holding = holdingByTicker.get(normalizeTicker(enrichedSelectedCandidate.ticker)) ?? null;
     const prompt = buildDeepAnalysisPrompt({
-      candidate: selectedCandidate,
+      candidate: enrichedSelectedCandidate,
       bars: chartBars,
       settings,
       usdkrw: currentRun.usdkrw,
@@ -1187,38 +1220,40 @@ export default function App() {
               </div>
               <div className="xl:col-span-5 xl:sticky xl:top-20">
                 <DetailPanel
-                  candidate={selectedCandidate}
+                  candidate={enrichedSelectedCandidate}
                   bars={chartBars}
                   chartLoading={chartLoading}
                   settings={settings}
                   usdkrw={currentRun.usdkrw}
                   regimeFactor={
-                    selectedCandidate?.market === "KR" ? currentRun.krFactor : currentRun.usFactor
+                    enrichedSelectedCandidate?.market === "KR" ? currentRun.krFactor : currentRun.usFactor
                   }
                   holding={
-                    selectedCandidate
-                      ? (holdingByTicker.get(normalizeTicker(selectedCandidate.ticker)) ?? null)
+                    enrichedSelectedCandidate
+                      ? (holdingByTicker.get(normalizeTicker(enrichedSelectedCandidate.ticker)) ?? null)
                       : null
                   }
                   portfolioOpinion={
-                    selectedCandidate
-                      ? (currentRun.portfolioOpinions?.[normalizeTicker(selectedCandidate.ticker)] ?? null)
+                    enrichedSelectedCandidate
+                      ? (currentRun.portfolioOpinions?.[normalizeTicker(enrichedSelectedCandidate.ticker)] ?? null)
                       : null
                   }
                   onOpenBuyModal={handleOpenBuyFromCandidate}
                   isWatchlisted={
-                    selectedCandidate ? watchlistTickers.has(normalizeTicker(selectedCandidate.ticker)) : false
+                    enrichedSelectedCandidate
+                      ? watchlistTickers.has(normalizeTicker(enrichedSelectedCandidate.ticker))
+                      : false
                   }
                   watchlistFull={watchlist.length >= 10}
                   onToggleWatchlist={handleToggleWatchlist}
                   hasDeepReport={
-                    selectedCandidate
-                      ? Boolean(deepReportsByTicker[normalizeTicker(selectedCandidate.ticker)])
+                    enrichedSelectedCandidate
+                      ? Boolean(deepReportsByTicker[normalizeTicker(enrichedSelectedCandidate.ticker)])
                       : false
                   }
                   deepReportVerdict={
-                    selectedCandidate
-                      ? deepReportsByTicker[normalizeTicker(selectedCandidate.ticker)]?.verdict
+                    enrichedSelectedCandidate
+                      ? deepReportsByTicker[normalizeTicker(enrichedSelectedCandidate.ticker)]?.verdict
                       : undefined
                   }
                   onOpenDeepReport={() => setDeepDrawerOpen(true)}
@@ -1235,11 +1270,11 @@ export default function App() {
         open={deepDrawerOpen}
         onClose={() => setDeepDrawerOpen(false)}
         report={
-          selectedCandidate
-            ? (deepReportsByTicker[normalizeTicker(selectedCandidate.ticker)] ?? null)
+          enrichedSelectedCandidate
+            ? (deepReportsByTicker[normalizeTicker(enrichedSelectedCandidate.ticker)] ?? null)
             : null
         }
-        candidate={selectedCandidate}
+        candidate={enrichedSelectedCandidate}
         onCopyPrompt={handleCopyDeepPrompt}
         copiedPrompt={copiedDeepPrompt}
         onOpenBuyModal={(c) => {

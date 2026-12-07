@@ -432,14 +432,11 @@ def _apply_structured_items(df: pd.DataFrame, items: Any) -> int:
         catalyst = str(it.get("ai_catalyst", "")).strip()
         risk = str(it.get("ai_risk", "")).strip()
         grade = str(it.get("ai_grade", "")).strip()
-        company_desc = str(it.get("company_desc", "")).strip()
         if not (summary or catalyst or risk):
             continue
 
         if grade:
             df.at[i, "ai_grade"] = grade
-        if company_desc and "company_desc" in df.columns:
-            df.at[i, "company_desc"] = company_desc
         if summary:
             df.at[i, "ai_summary"] = summary
         if catalyst:
@@ -466,13 +463,12 @@ _CANDIDATE_LIST_SCHEMA: dict = {
                 "type": "OBJECT",
                 "properties": {
                     "ticker": {"type": "STRING"},
-                    "company_desc": {"type": "STRING"},
                     "ai_grade": {"type": "STRING"},
                     "ai_summary": {"type": "STRING"},
                     "ai_catalyst": {"type": "STRING"},
                     "ai_risk": {"type": "STRING"},
                 },
-                "required": ["ticker", "company_desc", "ai_grade", "ai_summary", "ai_catalyst", "ai_risk"],
+                "required": ["ticker", "ai_grade", "ai_summary", "ai_catalyst", "ai_risk"],
             },
         },
     },
@@ -532,6 +528,7 @@ def generate_ai_opinions(
     reg: Dict[str, str],
     cfg: dict,
     fetch_news: bool = True,
+    use_gemini: bool = True,
 ) -> Tuple[pd.DataFrame, str, str, str]:
     """Generate AI grades & structured opinions for Top 20 candidates.
 
@@ -551,6 +548,8 @@ def generate_ai_opinions(
         f"[{ai_source}] 정배열·눌림목·거래량 돌파 점수 기준으로 추천 {len(df)}종목의 등급과 "
         "진입/손절 코멘트를 산출했습니다."
     )
+    if not use_gemini:
+        return df, ai_source, briefing, ""
 
     lines = _format_candidate_prompt_lines(df)
     prompt = (
@@ -562,7 +561,7 @@ def generate_ai_opinions(
         "1) 단순 수치 반복을 피하고, 뉴스 촉매/추세 완성도/손절선 대비 리스크-리워드를 해석하세요.\n"
         "2) top3_picks에는 돌파 품질·박스 밀집도·거래량·손익비·뉴스 촉매 기준으로 실전 최우선 3종목과 선정 이유(1문장)를 정확히 3개 선별하세요.\n"
         "3) ai_grade는 반드시 '★★★ (최우선)', '★★☆ (관심)', '★☆☆ (눌림대기)' 중 하나를 사용하세요.\n"
-        "4) 각 종목의 company_desc(어떤 사업을 하는 기업인지 한눈에 알 수 있는 한국어 한 줄 기업 소개, 20~35자), ai_summary(핵심 전략 1문장), ai_catalyst(뉴스·모멘텀 촉매), ai_risk(추격/이탈 경계점)를 한국어로 간결하게 작성하세요.\n"
+        "4) 각 종목의 ai_summary(핵심 전략 1문장), ai_catalyst(뉴스·모멘텀 촉매), ai_risk(추격/이탈 경계점)를 한국어로 간결하게 작성하세요.\n"
         "5) briefing은 현재 미·한 시장 국면과 위 top3_picks 3종목의 핵심 추천 이유를 3~4문장으로 일관되게 요약하세요."
     )
 
@@ -620,6 +619,7 @@ def generate_breakout_ai_opinions(
     reg: Dict[str, str],
     cfg: dict,
     fetch_news: bool = True,
+    use_gemini: bool = True,
 ) -> Tuple[pd.DataFrame, int, str]:
     """Attach Quant structured opinions to ALIGNED/EARLY track and enrich top N via Gemini.
 
@@ -630,6 +630,8 @@ def generate_breakout_ai_opinions(
 
     news_limit = int(cfg.get("ai_news_limit", 3))
     out = annotate_quant_opinions(df, fetch_news=fetch_news, news_limit=news_limit)
+    if not use_gemini:
+        return out, 0, ""
 
     limit_key = "ai_aligned_limit" if track_label.upper() == "ALIGNED" else "ai_early_limit"
     target_limit = max(0, int(cfg.get(limit_key, 15)))
@@ -655,7 +657,7 @@ def generate_breakout_ai_opinions(
         f"{focus}\n\n"
         + "\n".join(lines)
         + "\n\nai_grade는 '★★★ (최우선)', '★★☆ (관심)', '★☆☆ (눌림대기)' 중 하나를 선택하고, "
-        "모든 종목에 대해 한국어로 company_desc(20~35자 한 줄 기업 소개), ai_summary, ai_catalyst, ai_risk를 작성하세요."
+        "모든 종목에 대해 한국어로 ai_summary, ai_catalyst, ai_risk를 작성하세요."
     )
 
     parsed, _used_model, err_reason = _call_gemini_json(prompt, _CANDIDATE_LIST_SCHEMA, cfg)
@@ -783,6 +785,7 @@ def generate_portfolio_ai_opinions(
     reg: Dict[str, str],
     cfg: dict,
     fetch_news: bool = True,
+    use_gemini: bool = True,
 ) -> Tuple[Dict[str, dict], str, int, str]:
     """Generate daily AI checkup opinions for held portfolio positions.
 
@@ -828,6 +831,8 @@ def generate_portfolio_ai_opinions(
         f"[{QUANT_ENGINE_LABEL}] 보유 {len(opinions)}종목 일일 점검 완료 — "
         f"손절·추세 경계 {alert_cnt}건, 목표가 도달 {target_cnt}건."
     )
+    if not use_gemini:
+        return opinions, briefing, 0, ""
 
     prompt = (
         "당신은 추세추종 포트폴리오 리스크 매니저입니다.\n"

@@ -217,6 +217,12 @@ service cloud.firestore {
       }
     }
 
+    // Permanent ticker profile cache (sector & one-line description), Admin SDK write-only
+    match /metadata/{docId} {
+      allow read: if isAuthorizedOwner();
+      allow write: if false;
+    }
+
     // Default deny all other collections and subcollections
     match /{document=**} {
       allow read, write: if false;
