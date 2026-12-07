@@ -222,33 +222,59 @@ def _strip_json_fences(raw_text: str) -> str:
     return cleaned
 
 
-def _call_gemini_json(
+def _resolve_gemini_models(cfg: dict) -> List[str]:
+    """Return ordered, deduplicated Gemini model candidates (env override -> primary -> fallbacks)."""
+    raw_candidates: List[str] = []
+    env_model = os.environ.get("GEMINI_MODEL", "").strip()
+    if env_model:
+        raw_candidates.append(env_model)
+    primary = str(cfg.get("gemini_model", "gemini-4-hydrogen")).strip()
+    if primary:
+        raw_candidates.append(primary)
+    fallbacks = cfg.get("gemini_fallback_models", ["gemini-3.8-flash", "gemini-3.5-flash-lite"])
+    if isinstance(fallbacks, (list, tuple)):
+        for m in fallbacks:
+            ms = str(m).strip()
+            if ms:
+                raw_candidates.append(ms)
+    if not raw_candidates:
+        raw_candidates = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    return list(dict.fromkeys(raw_candidates))
+
+
+def _initial_thinking_config(model: str) -> Optional[dict]:
+    """Pick a fast, compatible thinkingConfig for the target Gemini generation."""
+    m = model.lower()
+    if "2.5" in m:
+        return {"thinkingBudget": 0}
+    if "3." in m or "4-" in m:
+        return {"thinkingLevel": "low"}
+    return None
+
+
+def _request_single_model_json(
+    model: str,
     prompt: str,
     schema: dict,
-    cfg: dict,
-    sleep_fn: Callable[[float], None] = time.sleep,
-) -> Tuple[Optional[dict], str]:
-    """Call Gemini REST generateContent with header auth, structured JSON schema, and retries."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        return None, "GEMINI_API_KEY 미설정 (GitHub Secrets 확인 필요)"
-
-    model = str(cfg.get("gemini_model", "gemini-2.5-flash")).strip() or "gemini-2.5-flash"
-    timeout_sec = int(cfg.get("gemini_timeout_sec", 60))
-    max_retries = max(0, int(cfg.get("gemini_max_retries", 2)))
+    api_key: str,
+    timeout_sec: int,
+    max_retries: int,
+    sleep_fn: Callable[[float], None],
+) -> Tuple[Optional[dict], str, bool]:
+    """Call a single Gemini model. Returns (parsed_dict, error_reason, can_try_fallback)."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": api_key,
     }
-
     gen_config: Dict[str, Any] = {
         "responseMimeType": "application/json",
         "responseSchema": schema,
         "temperature": 0.3,
     }
-    if "2.5" in model:
-        gen_config["thinkingConfig"] = {"thinkingBudget": 0}
+    thinking_cfg = _initial_thinking_config(model)
+    if thinking_cfg:
+        gen_config["thinkingConfig"] = thinking_cfg
 
     last_reason = "알 수 없는 오류"
     thinking_fallback_used = False
@@ -265,8 +291,7 @@ def _call_gemini_json(
             if attempt < max_retries:
                 sleep_fn(1.5 * (attempt + 1))
                 continue
-            print(f"[WARN] Gemini API request failed: {last_reason}")
-            return None, last_reason
+            return None, last_reason, True
 
         if resp.status_code == 200:
             try:
@@ -274,12 +299,11 @@ def _call_gemini_json(
                 raw_text = body["candidates"][0]["content"]["parts"][0]["text"]
                 parsed = json.loads(_strip_json_fences(raw_text))
                 if isinstance(parsed, dict):
-                    return parsed, ""
+                    return parsed, "", False
                 last_reason = "JSON 응답이 객체 형식이 아님"
             except Exception as exc:
                 last_reason = f"응답 JSON 파싱 실패 ({type(exc).__name__})"
-            print(f"[WARN] Gemini API parse error: {last_reason}")
-            return None, last_reason
+            return None, last_reason, False
 
         err_msg = _extract_gemini_error_message(resp)
         if (
@@ -297,10 +321,53 @@ def _call_gemini_json(
             sleep_fn(1.5 * (attempt + 1))
             continue
 
-        print(f"[WARN] Gemini API error ({last_reason})")
-        return None, last_reason
+        if resp.status_code in (401, 403):
+            return None, last_reason, False
+        can_fallback = resp.status_code == 404 or resp.status_code in _RETRYABLE_STATUS_CODES
+        return None, last_reason, can_fallback
 
-    return None, last_reason
+    return None, last_reason, True
+
+
+def _call_gemini_json(
+    prompt: str,
+    schema: dict,
+    cfg: dict,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> Tuple[Optional[dict], str, str]:
+    """Call Gemini REST generateContent across candidate models with retries and fallback.
+
+    Returns (parsed_json, used_model, error_reason).
+    """
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None, "", "GEMINI_API_KEY 미설정 (GitHub Secrets 확인 필요)"
+
+    models = _resolve_gemini_models(cfg)
+    timeout_sec = int(cfg.get("gemini_timeout_sec", 60))
+    max_retries = max(0, int(cfg.get("gemini_max_retries", 2)))
+
+    last_reason = "알 수 없는 오류"
+    for idx, model in enumerate(models):
+        parsed, reason, can_fallback = _request_single_model_json(
+            model=model,
+            prompt=prompt,
+            schema=schema,
+            api_key=api_key,
+            timeout_sec=timeout_sec,
+            max_retries=max_retries,
+            sleep_fn=sleep_fn,
+        )
+        if parsed is not None:
+            return parsed, model, ""
+        last_reason = reason
+        if can_fallback and idx + 1 < len(models):
+            print(f"[WARN] Gemini model '{model}' unavailable ({reason}); trying '{models[idx + 1]}'")
+            continue
+        print(f"[WARN] Gemini API error ({reason})")
+        return None, "", reason
+
+    return None, "", last_reason
 
 
 def _format_candidate_prompt_lines(df: pd.DataFrame) -> List[str]:
@@ -426,15 +493,14 @@ def generate_ai_opinions(
         "4) briefing은 현재 미·한 시장 국면과 추천 TOP 20 중 최우선 TOP 3~5 선별 이유를 3~4문장으로 요약하세요."
     )
 
-    parsed, err_reason = _call_gemini_json(prompt, _CANDIDATE_LIST_SCHEMA, cfg)
+    parsed, used_model, err_reason = _call_gemini_json(prompt, _CANDIDATE_LIST_SCHEMA, cfg)
     if parsed is None:
         return df, ai_source, briefing, err_reason
 
-    model = str(cfg.get("gemini_model", "gemini-2.5-flash")).strip() or "gemini-2.5-flash"
     matched = _apply_structured_items(df, parsed.get("items"))
     gem_briefing = str(parsed.get("briefing", "")).strip()
     if matched > 0 or gem_briefing:
-        ai_source = f"Gemini API ({model})"
+        ai_source = f"Gemini API ({used_model})"
         if gem_briefing:
             briefing = gem_briefing
         return df, ai_source, briefing, ""
@@ -486,7 +552,7 @@ def generate_breakout_ai_opinions(
         "모든 종목에 대해 한국어로 ai_summary, ai_catalyst, ai_risk를 작성하세요."
     )
 
-    parsed, err_reason = _call_gemini_json(prompt, _CANDIDATE_LIST_SCHEMA, cfg)
+    parsed, _used_model, err_reason = _call_gemini_json(prompt, _CANDIDATE_LIST_SCHEMA, cfg)
     if parsed is None:
         return out, 0, err_reason
 
@@ -669,7 +735,7 @@ def generate_portfolio_ai_opinions(
         "4) portfolio_briefing에는 보유 포트폴리오 전체 리스크 관리 요약(2~3문장)을 작성하세요."
     )
 
-    parsed, err_reason = _call_gemini_json(prompt, _PORTFOLIO_SCHEMA, cfg)
+    parsed, _used_model, err_reason = _call_gemini_json(prompt, _PORTFOLIO_SCHEMA, cfg)
     if parsed is None:
         return opinions, briefing, 0, err_reason
 

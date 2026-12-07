@@ -548,3 +548,51 @@ def test_breakout_and_portfolio_ai_opinions(monkeypatch):
     assert p_ops_q["AAPL"]["action"] == "부분익절"
     assert p_ops_q["AAPL"]["ai_source"] == "quant"
     assert p_ops_q["MSFT"]["action"] == "손절주의"
+
+
+def test_generate_ai_opinions_model_404_fallback(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    monkeypatch.setattr("screener.ai_opinion.time.sleep", lambda _s: None)
+    tried_urls: list[str] = []
+
+    def _fake_404_then_fallback(url, headers=None, json=None, timeout=None):
+        tried_urls.append(url)
+        if "gemini-4-hydrogen" in url:
+            return _FakeGeminiResp(404, {"error": {"message": "Model no longer available"}})
+        return _FakeGeminiResp(
+            200,
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": (
+                                        '{"briefing": "폴백 모델 성공 브리핑", '
+                                        '"items": [{"ticker": "NVDA", "ai_grade": "★★★ (최우선)", '
+                                        '"ai_summary": "폴백 모델 분석 완료.", '
+                                        '"ai_catalyst": "AI 인프라 수요.", '
+                                        '"ai_risk": "손절선 준수."}]}'
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr("screener.ai_opinion.requests.post", _fake_404_then_fallback)
+    df, ai_source, briefing, reason = generate_ai_opinions(
+        _sample_candidates_df(),
+        {"US": "RISK_ON", "KR": "CAUTION"},
+        DEFAULT_CONFIG,
+        fetch_news=False,
+    )
+    assert len(tried_urls) == 2
+    assert "gemini-4-hydrogen" in tried_urls[0]
+    assert "gemini-3.8-flash" in tried_urls[1]
+    assert ai_source == "Gemini API (gemini-3.8-flash)"
+    assert reason == ""
+    assert briefing == "폴백 모델 성공 브리핑"
+    assert df[df["ticker"] == "NVDA"].iloc[0]["ai_source"] == "gemini"

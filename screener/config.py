@@ -4,7 +4,8 @@ from __future__ import annotations
 DEFAULT_CONFIG: dict = {
     "sheet_top_n": 50,
     "top_n": 20,
-    "gemini_model": "gemini-2.5-flash",
+    "gemini_model": "gemini-4-hydrogen",
+    "gemini_fallback_models": ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
     "ai_aligned_limit": 15,
     "ai_early_limit": 15,
     "ai_news_limit": 3,

@@ -34,7 +34,7 @@
    - `DetailPanel`의 버튼 클릭 시 클립보드 복사 + 토스트 피드백.
 2. **브라우저 BYOK (Bring Your Own Key) 실시간 Gemini 분석**:
    - 설정 패널에 소유자 본인의 Gemini API Key 입력란 추가 (Firestore에 저장하지 않고 **브라우저 `localStorage`에만 저장**).
-   - 기본 모델은 `gemini-2.5-flash` 또는 심층 추론용 `gemini-2.5-pro` 선택 가능, 선택적으로 `tools: [{ google_search: {} }]` (Google Search Grounding) 활성화로 **실적 발표일·최신 악재/호재·밸류에이션 컨센서스**까지 실시간 조회.
+   - 기본 모델은 `gemini-4-hydrogen` 또는 `gemini-3.8-flash` 선택 가능, 선택적으로 `tools: [{ google_search: {} }]` (Google Search Grounding) 활성화로 **실적 발표일·최신 악재/호재·밸류에이션 컨센서스**까지 실시간 조회.
    - 동일 날짜(`scanDate`) + 동일 티커 결과는 `sessionStorage`/`localStorage`에 캐싱해 중복 토큰 낭비를 차단.
 
 ### Phase 2: 관심종목(Watchlist) 기반 GitHub Actions 자동 심층 리포트 (월 $0)
@@ -148,7 +148,7 @@ match /user_watchlists/{uid}/items/{ticker} {
 - 키 구조: `deep_analysis:{scanDate}:{ticker}:{model}`
 - 동일 거래일 스캔 데이터(`scanDate`) 기준 이미 생성된 리포트가 있으면 재호출하지 않고 캐시에서 즉시 반환(수동 **「강제 재분석」** 버튼만 예외).
 
-### 3) 예상 비용 (Gemini 2.5 기준)
+### 3) 예상 비용 (Gemini 4 Hydrogen / 3.8 Flash 기준)
 - **종목 1회 심층 분석 토큰량**: 입력 약 1,500~2,500 tokens + 출력 약 1,000 tokens.
 - **Phase 1(BYOK) / Phase 2(Watchlist ≤ 10종목)**: 하루 5~10회 수준으로 Gemini 무료 티어(분당/일일 요청 제한) 내 **월 $0** 운용 가능.
-- **유료 API 전환 시에도**: `gemini-2.5-flash` 기준 월 300회 심층 분석 시 수십 센트($1 미만) 수준으로 비용 예측이 매우 안정적이다.
+- **유료 API 전환 시에도**: `gemini-4-hydrogen` / `gemini-3.5-flash-lite` 기준 월 300회 심층 분석 시 소액(월 수 달러 이하) 수준으로 비용 예측이 안정적이다.
