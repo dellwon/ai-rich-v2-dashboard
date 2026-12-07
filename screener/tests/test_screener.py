@@ -380,6 +380,7 @@ def test_generate_ai_opinions_gemini_success_and_headers(monkeypatch):
                                 {
                                     "text": (
                                         '{"briefing": "미국 위험선호 국면에서 NVDA 돌파 최우선.", '
+                                        '"top3_picks": [{"ticker": "NVDA", "reason": "거래량 동반 박스 돌파 및 AI 수요 촉매"}], '
                                         '"items": [{"ticker": "NVDA", "ai_grade": "★★★ (최우선)", '
                                         '"ai_summary": "박스권 상단 거래량 돌파로 추세 확장 기대.", '
                                         '"ai_catalyst": "차세대 AI 서버 수요 모멘텀.", '
@@ -413,6 +414,13 @@ def test_generate_ai_opinions_gemini_success_and_headers(monkeypatch):
     assert nvda_row["ai_source"] == "gemini"
     assert "차세대 AI 서버" in nvda_row["ai_catalyst"]
     assert kr_row["ai_source"] == "quant"
+    # top3_picks: NVDA selected by Gemini, shortfall filled from Quant (005930.KS)
+    top3 = df.attrs.get("ai_top3")
+    assert isinstance(top3, list) and len(top3) == 2
+    assert top3[0]["ticker"] == "NVDA"
+    assert top3[0]["source"] == "gemini"
+    assert top3[1]["ticker"] == "005930.KS"
+    assert top3[1]["source"] == "quant"
 
 
 def test_generate_ai_opinions_http_error_and_retry(monkeypatch):
@@ -676,6 +684,18 @@ def test_select_deep_analysis_targets_priority_and_cap():
     assert sources["TSLA"] == "alert_holding"
     assert sources["005930.KS"] == "watchlist"
     assert sources["NVDA"] == "top_pick"
+
+    # When aiTop3 is present, it takes precedence over raw top20 order
+    run_doc_ai = {
+        **run_doc,
+        "aiTop3": [
+            {"ticker": "AVGO", "reason": "AI pick 1", "source": "gemini"},
+            {"ticker": "AMD", "reason": "AI pick 2", "source": "gemini"},
+            {"ticker": "NVDA", "reason": "AI pick 3", "source": "gemini"},
+        ],
+    }
+    targets_ai = select_deep_analysis_targets(run_doc_ai, [], max_daily=5, top_n=2)
+    assert [t["ticker"] for t in targets_ai] == ["MSFT", "TSLA", "AVGO", "AMD"]
 
 
 def test_generate_deep_report_gemini_and_fallback(monkeypatch):

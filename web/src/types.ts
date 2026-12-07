@@ -101,6 +101,7 @@ export interface ScreenerRun {
   elapsedSec: number;
   aiSource: string;
   aiBriefing: string;
+  aiTop3?: AiTopPick[];
   aiFallbackReason?: string;
   aiCoverage?: {
     top20: number;
@@ -121,6 +122,12 @@ export interface ScreenerRun {
   earlyBreakouts?: Candidate[];
   priceMap?: Record<string, PriceSnapshot>;
   deepReportTickers?: string[];
+}
+
+export interface AiTopPick {
+  ticker: string;
+  reason: string;
+  source?: "gemini" | "quant" | string;
 }
 
 export interface WatchlistItem {

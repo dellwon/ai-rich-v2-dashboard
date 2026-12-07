@@ -19,6 +19,7 @@ import {
   BrainCircuit,
   Briefcase,
   Calendar,
+  FileSearch,
   Flame,
   Layers,
   LogOut,
@@ -30,7 +31,7 @@ import {
 } from "lucide-react";
 import { auth, db, googleProvider, OWNER_EMAIL } from "./lib/firebase";
 import { buildDeepAnalysisPrompt } from "./lib/deepAnalysisPrompt";
-import { calcPositionSizing, normalizeTicker } from "./lib/sizing";
+import { calcPositionSizing, formatPrice, normalizeTicker } from "./lib/sizing";
 import type {
   Candidate,
   ChartBar,
@@ -257,6 +258,57 @@ export default function App() {
     }
     return s;
   }, [deepReportsByTicker, currentRun]);
+
+  const aiTop3Cards = useMemo(() => {
+    if (!currentRun) return [];
+    const results: Array<{
+      ticker: string;
+      reason: string;
+      source: string;
+      candidate: Candidate;
+      deepReport: DeepAnalysisReport | null;
+    }> = [];
+    const seen = new Set<string>();
+
+    for (const pick of currentRun.aiTop3 ?? []) {
+      const key = normalizeTicker(pick.ticker);
+      const cand = candidateMap.get(key);
+      if (!cand || seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        ticker: cand.ticker,
+        reason: pick.reason || cand.ai_summary || cand.ai_opinion || "",
+        source: pick.source ?? "quant",
+        candidate: cand,
+        deepReport: deepReportsByTicker[key] ?? null,
+      });
+      if (results.length >= 3) break;
+    }
+
+    if (results.length < 3) {
+      const gradeRank = (g?: string) => (g?.includes("★★★") ? 3 : g?.includes("★★") ? 2 : g?.includes("★") ? 1 : 0);
+      const sorted = [...currentRun.top20].sort(
+        (a, b) =>
+          gradeRank(b.ai_grade) - gradeRank(a.ai_grade) ||
+          Number(b.ai_score ?? 0) - Number(a.ai_score ?? 0) ||
+          a.rank - b.rank,
+      );
+      for (const cand of sorted) {
+        const key = normalizeTicker(cand.ticker);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        results.push({
+          ticker: cand.ticker,
+          reason: cand.ai_summary || cand.ai_opinion || "",
+          source: cand.ai_source ?? "quant",
+          candidate: cand,
+          deepReport: deepReportsByTicker[key] ?? null,
+        });
+        if (results.length >= 3) break;
+      }
+    }
+    return results;
+  }, [currentRun, candidateMap, deepReportsByTicker]);
 
   // Real-time subscription to deep_reports for the selected scanDate
   useEffect(() => {
@@ -818,6 +870,105 @@ export default function App() {
               {currentRun.aiFallbackReason && (
                 <div className="rounded-md border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-2.5 py-1.5 text-[11px] text-[#FDE68A]">
                   폴백 사유: {currentRun.aiFallbackReason} — GitHub Actions Secrets(GEMINI_API_KEY) 확인 후 수동 실행하면 Gemini 분석이 활성화됩니다.
+                </div>
+              )}
+
+              {aiTop3Cards.length > 0 && (
+                <div className="pt-2.5 border-t border-[#334155]/70 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-[#94A3B8]">
+                    <span className="font-semibold text-[#E2E8F0]">AI 최우선 TOP 3 픽</span>
+                    <span className="font-mono-num text-[10px]">
+                      {currentRun.aiTop3?.some((p) => p.source === "gemini")
+                        ? "1차 AI 선별 → 2차 심층 검증 연동"
+                        : "정량 점수 상위 3선"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                    {aiTop3Cards.map((item, idx) => {
+                      const c = item.candidate;
+                      const dr = item.deepReport;
+                      const isSel = selectedCandidate?.ticker === c.ticker;
+                      const verdictClass =
+                        dr?.verdict === "GO"
+                          ? "border-[#22C55E]/45 bg-[#22C55E]/15 text-[#4ADE80]"
+                          : dr?.verdict === "SKIP"
+                            ? "border-[#EF4444]/45 bg-[#EF4444]/15 text-[#F87171]"
+                            : "border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#FBBF24]";
+                      return (
+                        <div
+                          key={c.ticker}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setSelectedCandidate(c)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setSelectedCandidate(c);
+                            }
+                          }}
+                          className={`rounded-lg border p-3 text-left transition-colors cursor-pointer space-y-1.5 ${
+                            isSel
+                              ? "border-[#22C55E]/70 bg-[#1A233A]"
+                              : "border-[#334155] bg-[#13182B] hover:border-[#475569] hover:bg-[#171E35]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-mono-num text-[11px] font-bold text-[#22C55E]">
+                                #{idx + 1}
+                              </span>
+                              <span className="rounded bg-[#1E293B] px-1 py-0.5 text-[9px] font-mono-num text-[#7DD3FC]">
+                                {c.market}
+                              </span>
+                              <span className="font-mono-num text-xs font-bold text-[#F8FAFC] truncate">
+                                {c.ticker}
+                              </span>
+                              <span className="text-[11px] text-[#94A3B8] truncate">{c.name}</span>
+                            </div>
+                            {dr ? (
+                              <span
+                                className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-mono-num font-bold ${verdictClass}`}
+                              >
+                                {dr.verdict} {dr.confidence}
+                              </span>
+                            ) : (
+                              c.ai_grade &&
+                              c.ai_grade !== "-" && (
+                                <span className="shrink-0 text-[10px] text-[#FBBF24] font-mono-num">
+                                  {c.ai_grade.split(" ")[0]}
+                                </span>
+                              )
+                            )}
+                          </div>
+
+                          <p className="text-[11px] leading-snug text-[#CBD5E1] line-clamp-2">
+                            {dr?.thesis || item.reason}
+                          </p>
+
+                          <div className="pt-1 flex items-center justify-between gap-2 text-[10px] font-mono-num text-[#94A3B8]">
+                            <span className="truncate">
+                              진입 {formatPrice(c.entry, c.market)} · 손절 {formatPrice(c.stop_1, c.market)} · 2R{" "}
+                              {formatPrice(c.target_2r, c.market)}
+                            </span>
+                            {dr && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedCandidate(c);
+                                  setDeepDrawerOpen(true);
+                                }}
+                                className="shrink-0 inline-flex items-center gap-1 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#7DD3FC] hover:bg-[#38BDF8]/25 cursor-pointer"
+                              >
+                                <FileSearch className="h-2.5 w-2.5" aria-hidden="true" />
+                                <span>심층</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </section>

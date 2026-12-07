@@ -144,12 +144,12 @@ def select_deep_analysis_targets(
     targets: List[Dict[str, Any]] = []
     seen: set[str] = set()
 
-    def _add(raw_ticker: str, source: str, candidate_hint: Optional[dict] = None) -> None:
+    def _add(raw_ticker: str, source: str, candidate_hint: Optional[dict] = None) -> bool:
         if len(targets) >= cap:
-            return
+            return False
         t = normalize_ticker(raw_ticker)
         if not t or t in seen:
-            return
+            return False
         seen.add(t)
         targets.append(
             {
@@ -158,6 +158,7 @@ def select_deep_analysis_targets(
                 "candidate": candidate_hint or cand_by_ticker.get(t),
             }
         )
+        return True
 
     port_ops = run_doc.get("portfolioOpinions") or {}
     if isinstance(port_ops, dict):
@@ -169,9 +170,20 @@ def select_deep_analysis_targets(
         if isinstance(w, dict) and w.get("ticker"):
             _add(str(w["ticker"]), "watchlist")
 
-    for c in (run_doc.get("top20") or [])[:top_limit]:
+    top_added = 0
+    for p in run_doc.get("aiTop3") or []:
+        if top_added >= top_limit:
+            break
+        if isinstance(p, dict) and p.get("ticker"):
+            if _add(str(p["ticker"]), "top_pick"):
+                top_added += 1
+
+    for c in run_doc.get("top20") or []:
+        if top_added >= top_limit:
+            break
         if isinstance(c, dict) and c.get("ticker"):
-            _add(str(c["ticker"]), "top_pick", candidate_hint=c)
+            if _add(str(c["ticker"]), "top_pick", candidate_hint=c):
+                top_added += 1
 
     return targets
 

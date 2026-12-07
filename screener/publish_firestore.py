@@ -12,6 +12,7 @@ from .ai_opinion import (
     generate_ai_opinions,
     generate_breakout_ai_opinions,
     generate_portfolio_ai_opinions,
+    select_quant_top3_picks,
 )
 from .config import DEFAULT_CONFIG
 from .engine import run_screen, serialize_chart
@@ -120,6 +121,11 @@ def _build_payload(
         if len(top20_ai) and "ai_source" in top20_ai.columns
         else 0
     )
+    ai_top3 = (
+        list(top20_ai.attrs.get("ai_top3") or select_quant_top3_picks(top20_ai, limit=3))
+        if len(top20_ai)
+        else []
+    )
 
     if len(top50_df) and len(top20_ai):
         ai_rows = top20_ai.set_index("ticker").to_dict(orient="index")
@@ -172,6 +178,7 @@ def _build_payload(
         "elapsedSec": elapsed,
         "aiSource": ai_source,
         "aiBriefing": ai_briefing,
+        "aiTop3": ai_top3,
         "aiFallbackReason": ai_fallback_reason,
         "aiCoverage": {
             "top20": top20_gemini_cnt,

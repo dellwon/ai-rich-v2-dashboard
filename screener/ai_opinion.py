@@ -464,6 +464,53 @@ _CANDIDATE_LIST_SCHEMA: dict = {
     "required": ["briefing", "items"],
 }
 
+_TOP20_AI_SCHEMA: dict = {
+    "type": "OBJECT",
+    "properties": {
+        "briefing": {"type": "STRING"},
+        "top3_picks": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "ticker": {"type": "STRING"},
+                    "reason": {"type": "STRING"},
+                },
+                "required": ["ticker", "reason"],
+            },
+        },
+        "items": _CANDIDATE_LIST_SCHEMA["properties"]["items"],
+    },
+    "required": ["briefing", "top3_picks", "items"],
+}
+
+
+def select_quant_top3_picks(df: pd.DataFrame, limit: int = 3) -> List[Dict[str, str]]:
+    """Deterministically select Top N picks from df by ai_score -> vol_ratio -> ret60_pct."""
+    if df is None or len(df) == 0 or limit <= 0:
+        return []
+    ranked = df.copy()
+    for col, default in (("ai_score", 0.0), ("vol_ratio", 0.0), ("ret60_pct", 0.0)):
+        if col not in ranked.columns:
+            ranked[col] = default
+    ranked = ranked.sort_values(
+        by=["ai_score", "vol_ratio", "ret60_pct"],
+        ascending=[False, False, False],
+    )
+    picks: List[Dict[str, str]] = []
+    seen: set[str] = set()
+    for _, r in ranked.iterrows():
+        t = str(r.get("ticker", "")).strip()
+        key = t.upper()
+        if not t or key in seen:
+            continue
+        seen.add(key)
+        reason = str(r.get("ai_summary") or r.get("ai_opinion") or "").strip()
+        picks.append({"ticker": t, "reason": reason, "source": "quant"})
+        if len(picks) >= limit:
+            break
+    return picks
+
 
 def generate_ai_opinions(
     top_df: pd.DataFrame,
@@ -474,12 +521,15 @@ def generate_ai_opinions(
     """Generate AI grades & structured opinions for Top 20 candidates.
 
     Returns (df, ai_source, briefing, fallback_reason).
+    Also stores selected top 3 picks on `df.attrs['ai_top3']`.
     """
     if top_df is None or len(top_df) == 0:
         return top_df, "Quant-Rule Engine", "조건을 통과한 종목이 없습니다.", ""
 
     news_limit = int(cfg.get("ai_news_limit", 3))
     df = annotate_quant_opinions(top_df, fetch_news=fetch_news, news_limit=news_limit)
+    quant_top3 = select_quant_top3_picks(df, limit=3)
+    df.attrs["ai_top3"] = quant_top3
 
     ai_source = QUANT_ENGINE_LABEL
     briefing = (
@@ -495,17 +545,51 @@ def generate_ai_opinions(
         + "\n".join(lines)
         + "\n\n작성 원칙:\n"
         "1) 단순 수치 반복을 피하고, 뉴스 촉매/추세 완성도/손절선 대비 리스크-리워드를 해석하세요.\n"
-        "2) ai_grade는 반드시 '★★★ (최우선)', '★★☆ (관심)', '★☆☆ (눌림대기)' 중 하나를 사용하세요.\n"
-        "3) 각 종목의 ai_summary(핵심 전략 1문장), ai_catalyst(뉴스·모멘텀 촉매), ai_risk(추격/이탈 경계점)를 한국어로 간결하게 작성하세요.\n"
-        "4) briefing은 현재 미·한 시장 국면과 추천 TOP 20 중 최우선 TOP 3~5 선별 이유를 3~4문장으로 요약하세요."
+        "2) top3_picks에는 돌파 품질·박스 밀집도·거래량·손익비·뉴스 촉매 기준으로 실전 최우선 3종목과 선정 이유(1문장)를 정확히 3개 선별하세요.\n"
+        "3) ai_grade는 반드시 '★★★ (최우선)', '★★☆ (관심)', '★☆☆ (눌림대기)' 중 하나를 사용하세요.\n"
+        "4) 각 종목의 ai_summary(핵심 전략 1문장), ai_catalyst(뉴스·모멘텀 촉매), ai_risk(추격/이탈 경계점)를 한국어로 간결하게 작성하세요.\n"
+        "5) briefing은 현재 미·한 시장 국면과 위 top3_picks 3종목의 핵심 추천 이유를 3~4문장으로 일관되게 요약하세요."
     )
 
-    parsed, used_model, err_reason = _call_gemini_json(prompt, _CANDIDATE_LIST_SCHEMA, cfg)
+    parsed, used_model, err_reason = _call_gemini_json(prompt, _TOP20_AI_SCHEMA, cfg)
     if parsed is None:
         return df, ai_source, briefing, err_reason
 
     matched = _apply_structured_items(df, parsed.get("items"))
     gem_briefing = str(parsed.get("briefing", "")).strip()
+
+    valid_by_upper = {str(t).strip().upper(): str(t).strip() for t in df["ticker"]}
+    selected_top3: List[Dict[str, str]] = []
+    seen_top3: set[str] = set()
+    raw_top3 = parsed.get("top3_picks")
+    if isinstance(raw_top3, list):
+        for item in raw_top3:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("ticker", "")).strip().upper()
+            if key in valid_by_upper and key not in seen_top3:
+                seen_top3.add(key)
+                selected_top3.append(
+                    {
+                        "ticker": valid_by_upper[key],
+                        "reason": str(item.get("reason", "")).strip(),
+                        "source": "gemini",
+                    }
+                )
+                if len(selected_top3) >= 3:
+                    break
+
+    if len(selected_top3) < 3:
+        refreshed_quant = select_quant_top3_picks(df, limit=3)
+        for q_item in refreshed_quant:
+            q_key = q_item["ticker"].upper()
+            if q_key not in seen_top3:
+                seen_top3.add(q_key)
+                selected_top3.append(q_item)
+                if len(selected_top3) >= 3:
+                    break
+    df.attrs["ai_top3"] = selected_top3
+
     if matched > 0 or gem_briefing:
         ai_source = f"Gemini API ({used_model})"
         if gem_briefing:
