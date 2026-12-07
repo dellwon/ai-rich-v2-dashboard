@@ -13,6 +13,8 @@ export interface Candidate {
   market: MarketCode;
   ticker: string;
   name: string;
+  sector?: string;
+  company_desc?: string;
   signal: SignalType;
   close: number;
   entry: number;

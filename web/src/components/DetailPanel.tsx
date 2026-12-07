@@ -117,13 +117,21 @@ export function DetailPanel({
       <div className="rounded-xl border border-[#334155] bg-[#0E1223] p-4 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="rounded bg-[#1E293B] border border-[#334155] px-2 py-0.5 text-[11px] font-mono-num text-[#7DD3FC]">
                 {candidate.market}
               </span>
               <h2 className="text-lg font-bold text-[#F8FAFC]">{candidate.ticker}</h2>
               <span className="text-sm text-[#94A3B8]">{candidate.name}</span>
+              {candidate.sector && (
+                <span className="rounded border border-[#334155] bg-[#1A1E2F] px-2 py-0.5 text-[10px] font-medium text-[#CBD5E1]">
+                  {candidate.sector}
+                </span>
+              )}
             </div>
+            {candidate.company_desc && (
+              <p className="mt-1 text-xs text-[#CBD5E1] leading-snug">{candidate.company_desc}</p>
+            )}
             <p className="mt-1 text-xs text-[#94A3B8] font-mono-num">
               신호: <strong className="text-[#F8FAFC]">{candidate.signal}</strong> · 박스폭{" "}
               {candidate.box_range_pct.toFixed(1)}% · 거래량비 {candidate.vol_ratio.toFixed(2)}x · 60일{" "}

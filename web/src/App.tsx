@@ -899,6 +899,7 @@ export default function App() {
                           key={c.ticker}
                           role="button"
                           tabIndex={0}
+                          title={c.company_desc || c.name}
                           onClick={() => setSelectedCandidate(c)}
                           onKeyDown={(e) => {
                             if (e.key === "Enter" || e.key === " ") {
@@ -923,7 +924,10 @@ export default function App() {
                               <span className="font-mono-num text-xs font-bold text-[#F8FAFC] truncate">
                                 {c.ticker}
                               </span>
-                              <span className="text-[11px] text-[#94A3B8] truncate">{c.name}</span>
+                              <span className="text-[11px] text-[#94A3B8] truncate">
+                                {c.name}
+                                {c.sector ? ` · ${c.sector}` : ""}
+                              </span>
                             </div>
                             {dr ? (
                               <span

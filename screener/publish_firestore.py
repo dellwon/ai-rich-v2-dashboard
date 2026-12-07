@@ -144,6 +144,11 @@ def _build_payload(
         top50_df["news_headlines"] = top50_df["ticker"].map(
             lambda t: list(ai_rows.get(t, {}).get("news_headlines", []))
         )
+        if "company_desc" in top50_df.columns:
+            top50_df["company_desc"] = [
+                ai_rows.get(r["ticker"], {}).get("company_desc") or r.get("company_desc", "")
+                for _, r in top50_df.iterrows()
+            ]
 
     def _to_records(df) -> list[dict]:
         if df is None or len(df) == 0:

@@ -118,6 +118,9 @@ export function DeepAnalysisDrawer({
                 {triggerLabel}
               </span>
             </div>
+            {candidate?.company_desc && (
+              <p className="text-xs text-[#CBD5E1] leading-snug">{candidate.company_desc}</p>
+            )}
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#94A3B8] font-mono-num">
               <span className="inline-flex items-center gap-1 text-[#CBD5E1]">
                 <Sparkles className="h-3 w-3 text-[#38BDF8]" aria-hidden="true" />

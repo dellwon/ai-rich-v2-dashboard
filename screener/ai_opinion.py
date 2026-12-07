@@ -10,6 +10,8 @@ import pandas as pd
 import requests
 import yfinance as yf
 
+from .universe import get_ticker_desc, get_ticker_sector
+
 QUANT_ENGINE_LABEL = "Quant-Rule Engine (내장 정량 AI)"
 _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
@@ -194,6 +196,15 @@ def annotate_quant_opinions(
         "news_headlines",
     ):
         out[col] = [item[col] for item in rows]
+
+    out["sector"] = [
+        str(r.get("sector") or "").strip() or get_ticker_sector(str(r["ticker"]))
+        for _, r in out.iterrows()
+    ]
+    out["company_desc"] = [
+        str(r.get("company_desc") or "").strip() or get_ticker_desc(str(r["ticker"]))
+        for _, r in out.iterrows()
+    ]
     return out
 
 
@@ -421,11 +432,14 @@ def _apply_structured_items(df: pd.DataFrame, items: Any) -> int:
         catalyst = str(it.get("ai_catalyst", "")).strip()
         risk = str(it.get("ai_risk", "")).strip()
         grade = str(it.get("ai_grade", "")).strip()
+        company_desc = str(it.get("company_desc", "")).strip()
         if not (summary or catalyst or risk):
             continue
 
         if grade:
             df.at[i, "ai_grade"] = grade
+        if company_desc and "company_desc" in df.columns:
+            df.at[i, "company_desc"] = company_desc
         if summary:
             df.at[i, "ai_summary"] = summary
         if catalyst:
@@ -452,12 +466,13 @@ _CANDIDATE_LIST_SCHEMA: dict = {
                 "type": "OBJECT",
                 "properties": {
                     "ticker": {"type": "STRING"},
+                    "company_desc": {"type": "STRING"},
                     "ai_grade": {"type": "STRING"},
                     "ai_summary": {"type": "STRING"},
                     "ai_catalyst": {"type": "STRING"},
                     "ai_risk": {"type": "STRING"},
                 },
-                "required": ["ticker", "ai_grade", "ai_summary", "ai_catalyst", "ai_risk"],
+                "required": ["ticker", "company_desc", "ai_grade", "ai_summary", "ai_catalyst", "ai_risk"],
             },
         },
     },
@@ -547,7 +562,7 @@ def generate_ai_opinions(
         "1) 단순 수치 반복을 피하고, 뉴스 촉매/추세 완성도/손절선 대비 리스크-리워드를 해석하세요.\n"
         "2) top3_picks에는 돌파 품질·박스 밀집도·거래량·손익비·뉴스 촉매 기준으로 실전 최우선 3종목과 선정 이유(1문장)를 정확히 3개 선별하세요.\n"
         "3) ai_grade는 반드시 '★★★ (최우선)', '★★☆ (관심)', '★☆☆ (눌림대기)' 중 하나를 사용하세요.\n"
-        "4) 각 종목의 ai_summary(핵심 전략 1문장), ai_catalyst(뉴스·모멘텀 촉매), ai_risk(추격/이탈 경계점)를 한국어로 간결하게 작성하세요.\n"
+        "4) 각 종목의 company_desc(어떤 사업을 하는 기업인지 한눈에 알 수 있는 한국어 한 줄 기업 소개, 20~35자), ai_summary(핵심 전략 1문장), ai_catalyst(뉴스·모멘텀 촉매), ai_risk(추격/이탈 경계점)를 한국어로 간결하게 작성하세요.\n"
         "5) briefing은 현재 미·한 시장 국면과 위 top3_picks 3종목의 핵심 추천 이유를 3~4문장으로 일관되게 요약하세요."
     )
 
@@ -640,7 +655,7 @@ def generate_breakout_ai_opinions(
         f"{focus}\n\n"
         + "\n".join(lines)
         + "\n\nai_grade는 '★★★ (최우선)', '★★☆ (관심)', '★☆☆ (눌림대기)' 중 하나를 선택하고, "
-        "모든 종목에 대해 한국어로 ai_summary, ai_catalyst, ai_risk를 작성하세요."
+        "모든 종목에 대해 한국어로 company_desc(20~35자 한 줄 기업 소개), ai_summary, ai_catalyst, ai_risk를 작성하세요."
     )
 
     parsed, _used_model, err_reason = _call_gemini_json(prompt, _CANDIDATE_LIST_SCHEMA, cfg)

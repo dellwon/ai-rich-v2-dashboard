@@ -67,6 +67,8 @@ def test_evaluate_breakout_and_position_sizing():
     assert res["target_2r"] > res["entry"]
     assert res["rec_qty"] > 0
     assert res["vol_ratio"] >= 1.2
+    assert res["sector"] == "AI반도체"
+    assert "GPU" in res["company_desc"]
 
 
 def test_quant_baseline_opinion():
@@ -381,7 +383,8 @@ def test_generate_ai_opinions_gemini_success_and_headers(monkeypatch):
                                     "text": (
                                         '{"briefing": "미국 위험선호 국면에서 NVDA 돌파 최우선.", '
                                         '"top3_picks": [{"ticker": "NVDA", "reason": "거래량 동반 박스 돌파 및 AI 수요 촉매"}], '
-                                        '"items": [{"ticker": "NVDA", "ai_grade": "★★★ (최우선)", '
+                                        '"items": [{"ticker": "NVDA", "company_desc": "AI 데이터센터 GPU 및 CUDA 플랫폼 글로벌 1위", '
+                                        '"ai_grade": "★★★ (최우선)", '
                                         '"ai_summary": "박스권 상단 거래량 돌파로 추세 확장 기대.", '
                                         '"ai_catalyst": "차세대 AI 서버 수요 모멘텀.", '
                                         '"ai_risk": "144달러 1차손절 이탈 시 단기 차익매물 경계."}]}'
@@ -413,7 +416,10 @@ def test_generate_ai_opinions_gemini_success_and_headers(monkeypatch):
     kr_row = df[df["ticker"] == "005930.KS"].iloc[0]
     assert nvda_row["ai_source"] == "gemini"
     assert "차세대 AI 서버" in nvda_row["ai_catalyst"]
+    assert "CUDA" in nvda_row["company_desc"]
     assert kr_row["ai_source"] == "quant"
+    assert kr_row["sector"] == "반도체/전자"
+    assert "메모리" in kr_row["company_desc"]
     # top3_picks: NVDA selected by Gemini, shortfall filled from Quant (005930.KS)
     top3 = df.attrs.get("ai_top3")
     assert isinstance(top3, list) and len(top3) == 2
@@ -457,7 +463,8 @@ def test_generate_ai_opinions_http_error_and_retry(monkeypatch):
                                 {
                                     "text": (
                                         '{"briefing": "재시도 성공 브리핑", '
-                                        '"items": [{"ticker": "NVDA", "ai_grade": "★★★ (최우선)", '
+                                        '"items": [{"ticker": "NVDA", "company_desc": "AI 데이터센터 GPU 및 CUDA 플랫폼 글로벌 1위", '
+                                        '"ai_grade": "★★★ (최우선)", '
                                         '"ai_summary": "재시도 후 돌파 의견.", '
                                         '"ai_catalyst": "AI 수요.", '
                                         '"ai_risk": "손절 준수."}]}'
@@ -624,7 +631,8 @@ def test_generate_ai_opinions_model_404_fallback(monkeypatch):
                                 {
                                     "text": (
                                         '{"briefing": "폴백 모델 성공 브리핑", '
-                                        '"items": [{"ticker": "NVDA", "ai_grade": "★★★ (최우선)", '
+                                        '"items": [{"ticker": "NVDA", "company_desc": "AI 데이터센터 GPU 및 CUDA 플랫폼 글로벌 1위", '
+                                        '"ai_grade": "★★★ (최우선)", '
                                         '"ai_summary": "폴백 모델 분석 완료.", '
                                         '"ai_catalyst": "AI 인프라 수요.", '
                                         '"ai_risk": "손절선 준수."}]}'

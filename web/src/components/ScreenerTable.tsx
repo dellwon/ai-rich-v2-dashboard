@@ -210,8 +210,12 @@ export function ScreenerTable({
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-[#94A3B8] truncate max-w-[140px]">
+                        <div
+                          className="text-[11px] text-[#94A3B8] truncate max-w-[175px]"
+                          title={c.company_desc || c.name}
+                        >
                           {c.name}
+                          {c.sector ? <span className="text-[#64748B]"> · {c.sector}</span> : null}
                         </div>
                       </div>
                     </div>

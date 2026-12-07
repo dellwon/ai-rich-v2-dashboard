@@ -8,7 +8,7 @@ import pandas as pd
 import yfinance as yf
 
 from .market_data import _extract, add_indicators, detect_leverage, fetch_chunked, get_usdkrw
-from .universe import get_ticker_name
+from .universe import get_ticker_desc, get_ticker_name, get_ticker_sector
 
 
 def market_regime(index_ticker: str) -> str:
@@ -90,6 +90,8 @@ def evaluate(
         "market": market,
         "ticker": t,
         "name": get_ticker_name(t),
+        "sector": get_ticker_sector(t),
+        "company_desc": get_ticker_desc(t),
         "signal": sig,
         "close": round(close, 2),
         "entry": round(entry, 2),
@@ -204,6 +206,8 @@ def evaluate_early_breakout(
         "market": market,
         "ticker": t,
         "name": get_ticker_name(t),
+        "sector": get_ticker_sector(t),
+        "company_desc": get_ticker_desc(t),
         "signal": sig,
         "close": round(close, 2),
         "entry": round(entry, 2),
@@ -314,6 +318,8 @@ def evaluate_aligned_breakout(
         "market": market,
         "ticker": t,
         "name": get_ticker_name(t),
+        "sector": get_ticker_sector(t),
+        "company_desc": get_ticker_desc(t),
         "signal": "ALIGNED_10D",
         "close": round(close, 2),
         "entry": round(entry, 2),
