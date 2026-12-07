@@ -28,8 +28,25 @@ export interface Candidate {
   ema20_50_gap_pct?: number;
   ai_grade?: string;
   ai_opinion?: string;
+  ai_summary?: string;
+  ai_catalyst?: string;
+  ai_risk?: string;
+  ai_source?: "gemini" | "quant" | "none" | string;
   ai_score?: number;
   news_headline?: string;
+  news_headlines?: string[];
+}
+
+export interface PortfolioAiOpinion {
+  ticker: string;
+  action: string;
+  grade?: string;
+  summary: string;
+  catalyst?: string;
+  risk?: string;
+  opinion: string;
+  news_headlines?: string[];
+  ai_source?: "gemini" | "quant" | string;
 }
 
 export interface PriceSnapshot {
@@ -84,6 +101,15 @@ export interface ScreenerRun {
   elapsedSec: number;
   aiSource: string;
   aiBriefing: string;
+  aiFallbackReason?: string;
+  aiCoverage?: {
+    top20: number;
+    aligned: number;
+    early: number;
+    portfolio: number;
+  };
+  portfolioBriefing?: string;
+  portfolioOpinions?: Record<string, PortfolioAiOpinion>;
   defaults: {
     totalEquityKrw: number;
     riskPct: number;

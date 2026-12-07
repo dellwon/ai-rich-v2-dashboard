@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   BrainCircuit,
   Briefcase,
   Calculator,
@@ -7,9 +8,17 @@ import {
   Newspaper,
   Plus,
   ShieldAlert,
+  Sparkles,
   Target,
+  TrendingUp,
 } from "lucide-react";
-import type { Candidate, ChartBar, PortfolioPosition, UserSettings } from "../types";
+import type {
+  Candidate,
+  ChartBar,
+  PortfolioAiOpinion,
+  PortfolioPosition,
+  UserSettings,
+} from "../types";
 import { calcPositionSizing, formatKrwCompact, formatPrice, isEarlySignal } from "../lib/sizing";
 import { CandlestickChart } from "./CandlestickChart";
 
@@ -21,7 +30,41 @@ interface DetailPanelProps {
   usdkrw: number;
   regimeFactor: number;
   holding?: PortfolioPosition | null;
+  portfolioOpinion?: PortfolioAiOpinion | null;
   onOpenBuyModal?: (c: Candidate, recQty: number) => void;
+}
+
+function getPortfolioActionStyle(action: string): string {
+  if (action === "손절주의") {
+    return "border-[#EF4444]/50 bg-[#EF4444]/15 text-[#F87171]";
+  }
+  if (action === "리스크점검") {
+    return "border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#FBBF24]";
+  }
+  if (action === "부분익절") {
+    return "border-[#22C55E]/50 bg-[#22C55E]/15 text-[#4ADE80]";
+  }
+  if (action === "보유유지") {
+    return "border-[#38BDF8]/45 bg-[#38BDF8]/15 text-[#7DD3FC]";
+  }
+  return "border-[#64748B]/45 bg-[#1E293B] text-[#94A3B8]";
+}
+
+function AiSourceBadge({ source }: { source?: string }) {
+  if (!source || source === "none") return null;
+  const isGemini = source === "gemini";
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-mono-num ${
+        isGemini
+          ? "border-[#38BDF8]/40 bg-[#38BDF8]/15 text-[#7DD3FC]"
+          : "border-[#475569] bg-[#0F172A] text-[#94A3B8]"
+      }`}
+    >
+      <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+      {isGemini ? "Gemini AI" : "Quant-Rule"}
+    </span>
+  );
 }
 
 export function DetailPanel({
@@ -32,6 +75,7 @@ export function DetailPanel({
   usdkrw,
   regimeFactor,
   holding,
+  portfolioOpinion,
   onOpenBuyModal,
 }: DetailPanelProps) {
   if (!candidate) {
@@ -155,6 +199,32 @@ export function DetailPanel({
               <span>보유수량: {holding.quantity.toLocaleString("ko-KR")}주</span>
             </div>
             {holding.memo && <p className="text-[11px] text-[#94A3B8]">메모: {holding.memo}</p>}
+            {portfolioOpinion && (
+              <div className="mt-2 pt-2 border-t border-[#A855F7]/30 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#E9D5FF] inline-flex items-center gap-1.5">
+                    <BrainCircuit className="h-3.5 w-3.5 text-[#38BDF8]" aria-hidden="true" />
+                    보유 종목 AI 일일 점검
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <AiSourceBadge source={portfolioOpinion.ai_source} />
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getPortfolioActionStyle(
+                        portfolioOpinion.action,
+                      )}`}
+                    >
+                      {portfolioOpinion.action}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[#E2E8F0]">{portfolioOpinion.summary}</p>
+                {portfolioOpinion.risk && (
+                  <p className="text-[11px] leading-relaxed text-[#FDE68A]">
+                    경계: {portfolioOpinion.risk}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -237,26 +307,74 @@ export function DetailPanel({
         </div>
 
         {/* AI Investment Opinion */}
-        <div className="rounded-lg border border-[#334155] bg-[#1A1E2F] p-3.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
+        <div className="rounded-lg border border-[#334155] bg-[#1A1E2F] p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#F8FAFC]">
               <BrainCircuit className="h-4 w-4 text-[#38BDF8]" aria-hidden="true" />
               <span>AI 투자의견</span>
+              <AiSourceBadge source={candidate.ai_source} />
             </div>
-            {candidate.ai_grade && (
+            {candidate.ai_grade && candidate.ai_grade !== "-" && (
               <span className="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2 py-0.5 text-[11px] font-medium text-[#FBBF24]">
                 {candidate.ai_grade}
               </span>
             )}
           </div>
-          <p className="text-xs leading-relaxed text-[#E2E8F0]">
-            {candidate.ai_opinion || "추천 TOP 20 외 50선 관찰 후보 종목입니다."}
-          </p>
-          {candidate.news_headline && (
-            <div className="pt-2 border-t border-[#334155]/70 flex items-start gap-2 text-[11px] text-[#94A3B8]">
-              <Newspaper className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#38BDF8]" aria-hidden="true" />
-              <span>최신 뉴스: {candidate.news_headline}</span>
+
+          {candidate.ai_summary || candidate.ai_catalyst || candidate.ai_risk ? (
+            <div className="space-y-2">
+              {candidate.ai_summary && (
+                <div className="rounded-md bg-[#0F172A]/80 border border-[#334155]/70 px-2.5 py-2">
+                  <div className="text-[10px] font-semibold text-[#7DD3FC] mb-0.5">핵심 요약</div>
+                  <p className="text-xs leading-relaxed text-[#E2E8F0]">{candidate.ai_summary}</p>
+                </div>
+              )}
+              {candidate.ai_catalyst && (
+                <div className="rounded-md bg-[#22C55E]/5 border border-[#22C55E]/25 px-2.5 py-2">
+                  <div className="text-[10px] font-semibold text-[#4ADE80] flex items-center gap-1 mb-0.5">
+                    <TrendingUp className="h-3 w-3" aria-hidden="true" />
+                    촉매 · 긍정 요인
+                  </div>
+                  <p className="text-xs leading-relaxed text-[#CBD5E1]">{candidate.ai_catalyst}</p>
+                </div>
+              )}
+              {candidate.ai_risk && (
+                <div className="rounded-md bg-[#F59E0B]/5 border border-[#F59E0B]/25 px-2.5 py-2">
+                  <div className="text-[10px] font-semibold text-[#FBBF24] flex items-center gap-1 mb-0.5">
+                    <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                    리스크 · 경계 포인트
+                  </div>
+                  <p className="text-xs leading-relaxed text-[#CBD5E1]">{candidate.ai_risk}</p>
+                </div>
+              )}
             </div>
+          ) : (
+            <p className="text-xs leading-relaxed text-[#E2E8F0]">
+              {candidate.ai_opinion || "추천 TOP 20 외 50선 관찰 후보 종목입니다."}
+            </p>
+          )}
+
+          {candidate.news_headlines && candidate.news_headlines.length > 0 ? (
+            <div className="pt-2 border-t border-[#334155]/70 space-y-1 text-[11px] text-[#94A3B8]">
+              <div className="flex items-center gap-1.5 font-medium text-[#CBD5E1]">
+                <Newspaper className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" aria-hidden="true" />
+                <span>최신 뉴스 ({candidate.news_headlines.length}건)</span>
+              </div>
+              <ul className="space-y-0.5 pl-4 list-disc">
+                {candidate.news_headlines.slice(0, 3).map((headline, idx) => (
+                  <li key={`${idx}-${headline.slice(0, 20)}`} className="leading-snug">
+                    {headline}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            candidate.news_headline && (
+              <div className="pt-2 border-t border-[#334155]/70 flex items-start gap-2 text-[11px] text-[#94A3B8]">
+                <Newspaper className="h-3.5 w-3.5 shrink-0 mt-0.5 text-[#38BDF8]" aria-hidden="true" />
+                <span>최신 뉴스: {candidate.news_headline}</span>
+              </div>
+            )
           )}
         </div>
       </div>

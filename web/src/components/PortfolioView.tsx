@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
+  BrainCircuit,
   Briefcase,
   CheckCircle2,
   Clock,
@@ -9,7 +10,13 @@ import {
   ShieldAlert,
   Trash2,
 } from "lucide-react";
-import type { Candidate, MarketCode, PortfolioPosition, PriceSnapshot } from "../types";
+import type {
+  Candidate,
+  MarketCode,
+  PortfolioAiOpinion,
+  PortfolioPosition,
+  PriceSnapshot,
+} from "../types";
 import {
   calcPositionMetrics,
   formatKrwCompact,
@@ -31,6 +38,8 @@ interface PortfolioViewProps {
   totalEquityKrw: number;
   marketFilter: "ALL" | MarketCode;
   searchText: string;
+  portfolioBriefing?: string;
+  portfolioOpinions?: Record<string, PortfolioAiOpinion>;
 }
 
 function StatusBadge({ status }: { status: PortfolioStatus }) {
@@ -79,6 +88,25 @@ function StatusBadge({ status }: { status: PortfolioStatus }) {
   }
 }
 
+function AiActionBadge({ action }: { action?: string }) {
+  if (!action) return null;
+  const cls =
+    action === "손절주의"
+      ? "border-[#EF4444]/45 bg-[#EF4444]/15 text-[#F87171]"
+      : action === "리스크점검"
+        ? "border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#FBBF24]"
+        : action === "부분익절"
+          ? "border-[#22C55E]/45 bg-[#22C55E]/15 text-[#4ADE80]"
+          : action === "보유유지"
+            ? "border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#7DD3FC]"
+            : "border-[#475569] bg-[#1E293B] text-[#94A3B8]";
+  return (
+    <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${cls}`}>
+      AI {action}
+    </span>
+  );
+}
+
 export function PortfolioView({
   positions,
   selectedTicker,
@@ -92,6 +120,8 @@ export function PortfolioView({
   totalEquityKrw,
   marketFilter,
   searchText,
+  portfolioBriefing,
+  portfolioOpinions,
 }: PortfolioViewProps) {
   const [confirmDeleteTicker, setConfirmDeleteTicker] = useState<string | null>(null);
   const [deletingTicker, setDeletingTicker] = useState<string | null>(null);
@@ -211,6 +241,16 @@ export function PortfolioView({
           </div>
         </div>
       </div>
+
+      {portfolioBriefing && (
+        <div className="rounded-xl border border-[#334155] bg-[#0E1223] px-4 py-3 space-y-1">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#F8FAFC]">
+            <BrainCircuit className="h-4 w-4 text-[#38BDF8]" aria-hidden="true" />
+            <span>AI 포트폴리오 일일 점검 브리핑</span>
+          </div>
+          <p className="text-xs leading-relaxed text-[#CBD5E1]">{portfolioBriefing}</p>
+        </div>
+      )}
 
       {/* Header bar with Manual Add CTA */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#334155] bg-[#0E1223] px-4 py-3">
@@ -338,7 +378,10 @@ export function PortfolioView({
                       </td>
 
                       <td className="py-2.5 px-3">
-                        <StatusBadge status={metrics.status} />
+                        <div className="flex flex-col items-start gap-1">
+                          <StatusBadge status={metrics.status} />
+                          <AiActionBadge action={portfolioOpinions?.[normalizeTicker(pos.ticker)]?.action} />
+                        </div>
                       </td>
 
                       <td

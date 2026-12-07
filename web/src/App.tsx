@@ -292,6 +292,7 @@ export default function App() {
     const existing = candidateMap.get(key);
     if (existing) return existing;
     const snap = currentRun?.priceMap?.[key];
+    const portOp = currentRun?.portfolioOpinions?.[key];
     const close = snap?.close ?? pos.avgPrice;
     return {
       rank: 0,
@@ -316,8 +317,15 @@ export default function App() {
       vol_ratio: 1.0,
       ret60_pct: pos.avgPrice > 0 ? Number((((close - pos.avgPrice) / pos.avgPrice) * 100).toFixed(1)) : 0,
       box_range_pct: 0,
+      ai_grade: portOp?.grade,
+      ai_summary: portOp?.summary,
+      ai_catalyst: portOp?.catalyst,
+      ai_risk: portOp?.risk,
+      ai_source: portOp?.ai_source,
+      news_headlines: portOp?.news_headlines,
       ai_opinion:
         pos.memo ||
+        portOp?.opinion ||
         "내 포트폴리오 등록 종목입니다. 다음 일일 스크리너 실행 시 최신 종가·EMA 및 140일 일봉 차트가 자동 연동됩니다.",
     };
   };
@@ -677,14 +685,33 @@ export default function App() {
                   <BrainCircuit className="h-4 w-4 text-[#22C55E]" aria-hidden="true" />
                   <span>AI 시장 &amp; 추천 TOP 20 종합 브리핑</span>
                 </div>
-                <span className="inline-flex items-center gap-1 rounded border border-[#334155] bg-[#1A1E2F] px-2 py-0.5 text-[10px] font-mono-num text-[#94A3B8]">
-                  <Sparkles className="h-3 w-3 text-[#38BDF8]" aria-hidden="true" />
-                  {currentRun.aiSource}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {currentRun.aiCoverage && currentRun.aiSource.startsWith("Gemini") && (
+                    <span className="inline-flex items-center rounded border border-[#334155] bg-[#0F172A] px-2 py-0.5 text-[10px] font-mono-num text-[#94A3B8]">
+                      TOP20 {currentRun.aiCoverage.top20} · 정배열 {currentRun.aiCoverage.aligned} · 선제{" "}
+                      {currentRun.aiCoverage.early} · 보유 {currentRun.aiCoverage.portfolio}
+                    </span>
+                  )}
+                  <span
+                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-mono-num ${
+                      currentRun.aiSource.startsWith("Gemini")
+                        ? "border-[#22C55E]/40 bg-[#22C55E]/10 text-[#86EFAC]"
+                        : "border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]"
+                    }`}
+                  >
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    {currentRun.aiSource}
+                  </span>
+                </div>
               </div>
               <p className="text-xs leading-relaxed text-[#CBD5E1] whitespace-pre-line">
                 {currentRun.aiBriefing}
               </p>
+              {currentRun.aiFallbackReason && (
+                <div className="rounded-md border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-2.5 py-1.5 text-[11px] text-[#FDE68A]">
+                  폴백 사유: {currentRun.aiFallbackReason} — GitHub Actions Secrets(GEMINI_API_KEY) 확인 후 수동 실행하면 Gemini 분석이 활성화됩니다.
+                </div>
+              )}
             </section>
 
             {/* Filter & Tab Controls */}
@@ -874,6 +901,8 @@ export default function App() {
                     totalEquityKrw={settings.totalEquityKrw}
                     marketFilter={marketFilter}
                     searchText={searchText}
+                    portfolioBriefing={currentRun.portfolioBriefing}
+                    portfolioOpinions={currentRun.portfolioOpinions}
                   />
                 ) : (
                   <ScreenerTable
@@ -904,6 +933,11 @@ export default function App() {
                   holding={
                     selectedCandidate
                       ? (holdingByTicker.get(normalizeTicker(selectedCandidate.ticker)) ?? null)
+                      : null
+                  }
+                  portfolioOpinion={
+                    selectedCandidate
+                      ? (currentRun.portfolioOpinions?.[normalizeTicker(selectedCandidate.ticker)] ?? null)
                       : null
                   }
                   onOpenBuyModal={handleOpenBuyFromCandidate}

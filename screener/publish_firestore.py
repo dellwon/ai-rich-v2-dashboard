@@ -8,7 +8,11 @@ import os
 import time
 from typing import Any, Dict, List
 
-from .ai_opinion import annotate_quant_opinions, generate_ai_opinions
+from .ai_opinion import (
+    generate_ai_opinions,
+    generate_breakout_ai_opinions,
+    generate_portfolio_ai_opinions,
+)
 from .config import DEFAULT_CONFIG
 from .engine import run_screen, serialize_chart
 from .universe import build_universe
@@ -28,8 +32,8 @@ def _init_firestore_db():
     return firestore.client()
 
 
-def _fetch_custom_portfolio_tickers(universe_set: set[str], enabled: bool) -> List[str]:
-    """Read custom held tickers from user_portfolios/*/positions/* so daily scans sync their prices & charts."""
+def _fetch_portfolio_positions(enabled: bool) -> List[dict]:
+    """Read held positions from user_portfolios/*/positions/* for price/chart sync and AI checkup."""
     if not enabled:
         return []
     has_creds = bool(
@@ -40,16 +44,33 @@ def _fetch_custom_portfolio_tickers(universe_set: set[str], enabled: bool) -> Li
         return []
     try:
         db = _init_firestore_db()
-        custom: List[str] = []
+        positions: List[dict] = []
+        seen: set[str] = set()
         for user_doc in db.collection("user_portfolios").list_documents():
             for pos_snap in user_doc.collection("positions").stream():
                 data = pos_snap.to_dict() or {}
                 raw_t = str(data.get("ticker", "")).strip().upper().replace("/", "-")
-                if raw_t and raw_t not in universe_set:
-                    custom.append(raw_t)
-        return list(dict.fromkeys(custom))
+                if not raw_t or raw_t in seen:
+                    continue
+                seen.add(raw_t)
+                positions.append(
+                    {
+                        "ticker": raw_t,
+                        "name": str(data.get("name", raw_t)).strip(),
+                        "market": str(data.get("market", "US")).strip().upper(),
+                        "avgPrice": float(data.get("avgPrice") or 0.0),
+                        "quantity": float(data.get("quantity") or 0.0),
+                        "buyDate": str(data.get("buyDate", "")).strip(),
+                        "signal": str(data.get("signal", "WATCH")).strip(),
+                        "stop1": float(data.get("stop1") or 0.0),
+                        "stop2": float(data.get("stop2") or 0.0),
+                        "target2r": float(data.get("target2r") or 0.0),
+                        "memo": str(data.get("memo", "")).strip(),
+                    }
+                )
+        return positions
     except Exception as exc:
-        print(f"[WARN] Could not pre-load custom portfolio tickers from Firestore: {exc}")
+        print(f"[WARN] Could not pre-load portfolio positions from Firestore: {exc}")
         return []
 
 
@@ -61,7 +82,8 @@ def _build_payload(
     t0 = time.time()
     us_u, kr_u = build_universe()
     universe_set = set(us_u) | set(kr_u)
-    custom_tickers = _fetch_custom_portfolio_tickers(universe_set, enabled=sync_portfolio)
+    held_positions = _fetch_portfolio_positions(enabled=sync_portfolio)
+    custom_tickers = [p["ticker"] for p in held_positions if p["ticker"] not in universe_set]
     print(
         f"[INFO] Universe: US {len(us_u)} + KR {len(kr_u)} = {len(us_u) + len(kr_u)}"
         + (f" (+ {len(custom_tickers)} custom portfolio tickers)" if custom_tickers else "")
@@ -80,19 +102,42 @@ def _build_payload(
     aligned_top_df = aligned_df.head(aligned_n).copy() if len(aligned_df) else aligned_df.copy()
     early_top_df = early_df.head(early_n).copy() if len(early_df) else early_df.copy()
 
-    top20_ai, ai_source, ai_briefing = generate_ai_opinions(top20_df, reg, cfg, fetch_news=fetch_news)
-    aligned_ai = annotate_quant_opinions(aligned_top_df, fetch_news=fetch_news)
-    early_ai = annotate_quant_opinions(early_top_df, fetch_news=fetch_news)
+    top20_ai, ai_source, ai_briefing, ai_fallback_reason = generate_ai_opinions(
+        top20_df, reg, cfg, fetch_news=fetch_news
+    )
+    aligned_ai, aligned_ai_cnt, _ = generate_breakout_ai_opinions(
+        aligned_top_df, "ALIGNED", reg, cfg, fetch_news=fetch_news
+    )
+    early_ai, early_ai_cnt, _ = generate_breakout_ai_opinions(
+        early_top_df, "EARLY", reg, cfg, fetch_news=fetch_news
+    )
+    portfolio_opinions, portfolio_briefing, portfolio_ai_cnt, _ = generate_portfolio_ai_opinions(
+        held_positions, price_map, reg, cfg, fetch_news=fetch_news
+    )
+
+    top20_gemini_cnt = (
+        int((top20_ai["ai_source"] == "gemini").sum())
+        if len(top20_ai) and "ai_source" in top20_ai.columns
+        else 0
+    )
 
     if len(top50_df) and len(top20_ai):
-        g_map = dict(zip(top20_ai["ticker"], top20_ai["ai_grade"]))
-        o_map = dict(zip(top20_ai["ticker"], top20_ai["ai_opinion"]))
-        s_map = dict(zip(top20_ai["ticker"], top20_ai["ai_score"]))
-        n_map = dict(zip(top20_ai["ticker"], top20_ai["news_headline"]))
-        top50_df["ai_grade"] = top50_df["ticker"].map(lambda t: g_map.get(t, "-"))
-        top50_df["ai_opinion"] = top50_df["ticker"].map(lambda t: o_map.get(t, "50선 후보 (추세 관찰)"))
-        top50_df["ai_score"] = top50_df["ticker"].map(lambda t: int(s_map.get(t, 0)))
-        top50_df["news_headline"] = top50_df["ticker"].map(lambda t: n_map.get(t, ""))
+        ai_rows = top20_ai.set_index("ticker").to_dict(orient="index")
+        top50_df["ai_grade"] = top50_df["ticker"].map(lambda t: ai_rows.get(t, {}).get("ai_grade", "-"))
+        top50_df["ai_opinion"] = top50_df["ticker"].map(
+            lambda t: ai_rows.get(t, {}).get("ai_opinion", "50선 후보 (추세 관찰)")
+        )
+        top50_df["ai_score"] = top50_df["ticker"].map(lambda t: int(ai_rows.get(t, {}).get("ai_score", 0)))
+        top50_df["news_headline"] = top50_df["ticker"].map(
+            lambda t: ai_rows.get(t, {}).get("news_headline", "")
+        )
+        top50_df["ai_summary"] = top50_df["ticker"].map(lambda t: ai_rows.get(t, {}).get("ai_summary", ""))
+        top50_df["ai_catalyst"] = top50_df["ticker"].map(lambda t: ai_rows.get(t, {}).get("ai_catalyst", ""))
+        top50_df["ai_risk"] = top50_df["ticker"].map(lambda t: ai_rows.get(t, {}).get("ai_risk", ""))
+        top50_df["ai_source"] = top50_df["ticker"].map(lambda t: ai_rows.get(t, {}).get("ai_source", "none"))
+        top50_df["news_headlines"] = top50_df["ticker"].map(
+            lambda t: list(ai_rows.get(t, {}).get("news_headlines", []))
+        )
 
     def _to_records(df) -> list[dict]:
         if df is None or len(df) == 0:
@@ -127,6 +172,15 @@ def _build_payload(
         "elapsedSec": elapsed,
         "aiSource": ai_source,
         "aiBriefing": ai_briefing,
+        "aiFallbackReason": ai_fallback_reason,
+        "aiCoverage": {
+            "top20": top20_gemini_cnt,
+            "aligned": aligned_ai_cnt,
+            "early": early_ai_cnt,
+            "portfolio": portfolio_ai_cnt,
+        },
+        "portfolioBriefing": portfolio_briefing,
+        "portfolioOpinions": portfolio_opinions,
         "defaults": {
             "totalEquityKrw": cfg["total_equity_krw"],
             "riskPct": cfg["risk_pct"],
@@ -154,6 +208,11 @@ def _build_payload(
         if t in ohlcv_cache:
             charts[t] = serialize_chart(ohlcv_cache[t], bars=bars)
 
+    print(
+        f"[AI] Source={ai_source} | Gemini applied: TOP20={top20_gemini_cnt}, "
+        f"ALIGNED={aligned_ai_cnt}, EARLY={early_ai_cnt}, PORTFOLIO={portfolio_ai_cnt}"
+        + (f" | Fallback={ai_fallback_reason}" if ai_fallback_reason else "")
+    )
     print(
         f"[DONE] Scan {scan_date} in {elapsed}s | Passed {len(screen_df)} | Aligned {len(aligned_df)} | Early {len(early_df)} | "
         f"TOP20={len(run_doc['top20'])} | TOP50={len(run_doc['top50'])} | "

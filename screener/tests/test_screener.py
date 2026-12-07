@@ -4,7 +4,13 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from screener.ai_opinion import annotate_quant_opinions, quant_baseline_opinion
+from screener.ai_opinion import (
+    annotate_quant_opinions,
+    generate_ai_opinions,
+    generate_breakout_ai_opinions,
+    generate_portfolio_ai_opinions,
+    quant_baseline_opinion,
+)
 from screener.config import DEFAULT_CONFIG
 from screener.engine import (
     evaluate,
@@ -241,3 +247,304 @@ def test_aligned_10d_breakout():
     # Long-established uptrend (>10 trading days already aligned) must be excluded
     df_old_trend = _make_breakout_df(120)
     assert evaluate_aligned_breakout("NVDA", df_old_trend, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+
+
+def _sample_candidates_df() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "market": "US",
+                "ticker": "NVDA",
+                "name": "NVIDIA",
+                "signal": "BREAKOUT",
+                "close": 147.5,
+                "entry": 147.5,
+                "stop_1": 144.0,
+                "stop_2": 141.0,
+                "target_2r": 157.5,
+                "rec_qty": 10,
+                "vol_ratio": 2.1,
+                "ret60_pct": 24.5,
+                "box_range_pct": 4.2,
+            },
+            {
+                "market": "KR",
+                "ticker": "005930.KS",
+                "name": "삼성전자",
+                "signal": "WATCH",
+                "close": 72000.0,
+                "entry": 73000.0,
+                "stop_1": 70500.0,
+                "stop_2": 69000.0,
+                "target_2r": 79500.0,
+                "rec_qty": 5,
+                "vol_ratio": 1.35,
+                "ret60_pct": 11.2,
+                "box_range_pct": 5.5,
+            },
+        ]
+    )
+
+
+class _FakeGeminiResp:
+    def __init__(self, status_code: int, payload: dict | None = None, text: str = ""):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("invalid json body")
+        return self._payload
+
+
+def test_generate_ai_opinions_missing_key_fallback(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    df, ai_source, briefing, fallback_reason = generate_ai_opinions(
+        _sample_candidates_df(),
+        {"US": "RISK_ON", "KR": "CAUTION"},
+        DEFAULT_CONFIG,
+        fetch_news=False,
+    )
+    assert "Quant-Rule Engine" in ai_source
+    assert "GEMINI_API_KEY" in fallback_reason
+    assert len(df) == 2
+    assert set(df["ai_source"]) == {"quant"}
+    assert df["ai_summary"].str.len().min() > 0
+    assert df["ai_catalyst"].str.len().min() > 0
+    assert df["ai_risk"].str.len().min() > 0
+    assert "Quant-Rule" in briefing
+
+
+def test_generate_ai_opinions_gemini_success_and_headers(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    captured: dict = {}
+
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers or {}
+        captured["json"] = json or {}
+        captured["timeout"] = timeout
+        return _FakeGeminiResp(
+            200,
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": (
+                                        '{"briefing": "미국 위험선호 국면에서 NVDA 돌파 최우선.", '
+                                        '"items": [{"ticker": "NVDA", "ai_grade": "★★★ (최우선)", '
+                                        '"ai_summary": "박스권 상단 거래량 돌파로 추세 확장 기대.", '
+                                        '"ai_catalyst": "차세대 AI 서버 수요 모멘텀.", '
+                                        '"ai_risk": "144달러 1차손절 이탈 시 단기 차익매물 경계."}]}'
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr("screener.ai_opinion.requests.post", _fake_post)
+    df, ai_source, briefing, fallback_reason = generate_ai_opinions(
+        _sample_candidates_df(),
+        {"US": "RISK_ON", "KR": "CAUTION"},
+        DEFAULT_CONFIG,
+        fetch_news=False,
+    )
+
+    assert "test-secret-key" not in captured["url"]
+    assert captured["headers"].get("x-goog-api-key") == "test-secret-key"
+    assert captured["json"]["generationConfig"]["responseMimeType"] == "application/json"
+    assert ai_source == f"Gemini API ({DEFAULT_CONFIG['gemini_model']})"
+    assert fallback_reason == ""
+    assert "NVDA 돌파 최우선" in briefing
+    # NVDA matched by Gemini, 005930.KS retained quant fallback
+    nvda_row = df[df["ticker"] == "NVDA"].iloc[0]
+    kr_row = df[df["ticker"] == "005930.KS"].iloc[0]
+    assert nvda_row["ai_source"] == "gemini"
+    assert "차세대 AI 서버" in nvda_row["ai_catalyst"]
+    assert kr_row["ai_source"] == "quant"
+
+
+def test_generate_ai_opinions_http_error_and_retry(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    monkeypatch.setattr("screener.ai_opinion.time.sleep", lambda _s: None)
+
+    def _fake_403(*args, **kwargs):
+        return _FakeGeminiResp(403, {"error": {"message": "API key not valid"}})
+
+    monkeypatch.setattr("screener.ai_opinion.requests.post", _fake_403)
+    df, ai_source, _, reason = generate_ai_opinions(
+        _sample_candidates_df(),
+        {"US": "RISK_ON", "KR": "CAUTION"},
+        DEFAULT_CONFIG,
+        fetch_news=False,
+    )
+    assert "Quant-Rule Engine" in ai_source
+    assert "403" in reason
+    assert set(df["ai_source"]) == {"quant"}
+
+    calls = {"n": 0}
+
+    def _fake_429_then_200(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _FakeGeminiResp(429, {"error": {"message": "Rate limit"}})
+        return _FakeGeminiResp(
+            200,
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": (
+                                        '{"briefing": "재시도 성공 브리핑", '
+                                        '"items": [{"ticker": "NVDA", "ai_grade": "★★★ (최우선)", '
+                                        '"ai_summary": "재시도 후 돌파 의견.", '
+                                        '"ai_catalyst": "AI 수요.", '
+                                        '"ai_risk": "손절 준수."}]}'
+                                    )
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr("screener.ai_opinion.requests.post", _fake_429_then_200)
+    df2, ai_source2, briefing2, reason2 = generate_ai_opinions(
+        _sample_candidates_df(),
+        {"US": "RISK_ON", "KR": "CAUTION"},
+        DEFAULT_CONFIG,
+        fetch_news=False,
+    )
+    assert calls["n"] == 2
+    assert ai_source2.startswith("Gemini API")
+    assert reason2 == ""
+    assert briefing2 == "재시도 성공 브리핑"
+    assert df2[df2["ticker"] == "NVDA"].iloc[0]["ai_source"] == "gemini"
+
+
+def test_generate_ai_opinions_malformed_json_fallback(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    monkeypatch.setattr(
+        "screener.ai_opinion.requests.post",
+        lambda *a, **kw: _FakeGeminiResp(
+            200, {"candidates": [{"content": {"parts": [{"text": "not valid json {"}]}}]}
+        ),
+    )
+    df, ai_source, _, reason = generate_ai_opinions(
+        _sample_candidates_df(),
+        {"US": "RISK_ON", "KR": "CAUTION"},
+        DEFAULT_CONFIG,
+        fetch_news=False,
+    )
+    assert "Quant-Rule Engine" in ai_source
+    assert "파싱" in reason
+    assert set(df["ai_source"]) == {"quant"}
+
+
+def test_breakout_and_portfolio_ai_opinions(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        prompt_text = json["contents"][0]["parts"][0]["text"]
+        if "포트폴리오" in prompt_text:
+            body = (
+                '{"portfolio_briefing": "보유 종목 1차손절 이탈 점검 및 목표달성 익절 권고.", '
+                '"items": ['
+                '{"ticker": "AAPL", "action": "부분익절", "grade": "★★★ (목표달성)", '
+                '"summary": "2R 목표 도달로 절반 익절 유효.", "catalyst": "실적 호조.", "risk": "과열 경계."},'
+                '{"ticker": "MSFT", "action": "손절주의", "grade": "★☆☆ (경계)", '
+                '"summary": "1차 손절 이탈로 비중 축소 점검.", "catalyst": "클라우드 성장.", "risk": "추가 하락 주의."}'
+                "]}"
+            )
+        else:
+            body = (
+                '{"briefing": "초입 돌파 요약", '
+                '"items": [{"ticker": "PLTR", "ai_grade": "★★☆ (관심)", '
+                '"ai_summary": "0.5x 축소 진입 유효.", "catalyst": "수주 확대.", "risk": "가짜 반등 유의."}]}'
+            )
+        return _FakeGeminiResp(200, {"candidates": [{"content": {"parts": [{"text": body}]}}]})
+
+    monkeypatch.setattr("screener.ai_opinion.requests.post", _fake_post)
+
+    early_df = pd.DataFrame(
+        [
+            {
+                "market": "US",
+                "ticker": "PLTR",
+                "name": "Palantir",
+                "signal": "EARLY_1W",
+                "close": 45.0,
+                "entry": 45.0,
+                "stop_1": 42.0,
+                "stop_2": 40.0,
+                "target_2r": 53.0,
+                "rec_qty": 10,
+                "vol_ratio": 1.8,
+                "ret60_pct": 18.0,
+                "box_range_pct": 8.0,
+                "days_above_ema50": 3,
+            }
+        ]
+    )
+    out_early, cnt_early, err_early = generate_breakout_ai_opinions(
+        early_df, "EARLY", {"US": "RISK_ON", "KR": "CAUTION"}, DEFAULT_CONFIG, fetch_news=False
+    )
+    assert cnt_early == 1
+    assert err_early == ""
+    assert out_early.iloc[0]["ai_source"] == "gemini"
+    assert "0.5x" in out_early.iloc[0]["ai_summary"]
+
+    positions = [
+        {
+            "ticker": "AAPL",
+            "name": "Apple",
+            "market": "US",
+            "avgPrice": 200.0,
+            "quantity": 10,
+            "stop1": 195.0,
+            "stop2": 190.0,
+            "target2r": 220.0,
+        },
+        {
+            "ticker": "MSFT",
+            "name": "Microsoft",
+            "market": "US",
+            "avgPrice": 400.0,
+            "quantity": 5,
+            "stop1": 390.0,
+            "stop2": 380.0,
+            "target2r": 430.0,
+        },
+    ]
+    price_map = {
+        "AAPL": {"close": 225.0, "ema10": 218.0, "ema20": 212.0, "ema50": 205.0},
+        "MSFT": {"close": 388.0, "ema10": 395.0, "ema20": 396.0, "ema50": 392.0},
+    }
+    p_ops, p_briefing, p_cnt, p_err = generate_portfolio_ai_opinions(
+        positions, price_map, {"US": "RISK_ON", "KR": "CAUTION"}, DEFAULT_CONFIG, fetch_news=False
+    )
+    assert p_cnt == 2
+    assert p_err == ""
+    assert "익절" in p_briefing
+    assert p_ops["AAPL"]["action"] == "부분익절"
+    assert p_ops["AAPL"]["ai_source"] == "gemini"
+    assert p_ops["MSFT"]["action"] == "손절주의"
+
+    # Also verify deterministic fallback for portfolio when key is absent
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    p_ops_q, _, p_cnt_q, _ = generate_portfolio_ai_opinions(
+        positions, price_map, {"US": "RISK_ON", "KR": "CAUTION"}, DEFAULT_CONFIG, fetch_news=False
+    )
+    assert p_cnt_q == 0
+    assert p_ops_q["AAPL"]["action"] == "부분익절"
+    assert p_ops_q["AAPL"]["ai_source"] == "quant"
+    assert p_ops_q["MSFT"]["action"] == "손절주의"
