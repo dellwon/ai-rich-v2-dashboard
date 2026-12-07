@@ -1,0 +1,45 @@
+name: Deep Stock Analysis (On-Demand)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ticker:
+        description: "종목 티커 (예: NVDA, AAPL, 005930.KS)"
+        required: true
+        type: string
+      force:
+        description: "당일 기존 리포트가 있어도 강제 재생성"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  deep-analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "screener/requirements.txt"
+
+      - name: Install dependencies
+        run: pip install -r screener/requirements.txt
+
+      - name: Run Deep Stock Analysis
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          INPUT_TICKER: ${{ github.event.inputs.ticker }}
+          INPUT_FORCE: ${{ github.event.inputs.force }}
+        run: |
+          if [ "$INPUT_FORCE" = "true" ]; then
+            python -m screener.deep_analysis --ticker "$INPUT_TICKER" --force
+          else
+            python -m screener.deep_analysis --ticker "$INPUT_TICKER"
+          fi

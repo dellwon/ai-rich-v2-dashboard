@@ -59,8 +59,8 @@ def quant_baseline_opinion(r: dict, news_headline: str = "") -> Tuple[str, str, 
     elif sig == "ALIGNED_10D":
         ad = int(r.get("aligned_days", 1))
         msg = (
-            f"최근 {ad}거래일 차 EMA 10>20>50 3중 정배열 돌파 완성(거래량 {vr:.2f}배). "
-            f"정배열 안착 초입 구간으로 EMA20 1차손절({r['stop_1']}) 준수 시 2R 목표({r['target_2r']}) 유효."
+            f"3개월 무정배열 하락 후 최근 {ad}거래일 차 EMA 10>20>50 3중 정배열 신규 전환(거래량 {vr:.2f}배). "
+            f"추세 반전 초입 구간으로 EMA20 1차손절({r['stop_1']}) 준수 시 2R 목표({r['target_2r']}) 유효."
         )
     elif sig == "EARLY_1W":
         msg = (
@@ -136,8 +136,8 @@ def quant_structured_opinion(r: dict, headlines: Optional[List[str]] = None) -> 
         risk = "거래량 1.2배 미달 상태에서 선진입 시 박스 상단 저항 재차 하락 위험."
     elif sig == "ALIGNED_10D":
         ad = int(r.get("aligned_days", 1))
-        summary = f"최근 {ad}거래일 차 EMA 10>20>50 3중 정배열 신규 안착. 추세 초입 모멘텀 형성."
-        risk = f"정배열 전환 직후 단기 변동성 확대 및 EMA20({stop1}) 지지 훼손 여부 점검 필요."
+        summary = f"3개월 무정배열 하락 후 최근 {ad}거래일 차 EMA 10>20>50 3중 정배열 신규 전환. 추세 반전 모멘텀 형성."
+        risk = f"추세 반전 직후 단기 변동성 확대 및 EMA20({stop1}) 지지 훼손 여부 점검 필요."
     elif sig == "EARLY_1W":
         summary = f"최근 1주 내 3대 지지선(EMA 10·20·50) 신규 돌파. 고수익 추세 초입이나 0.5x 축소 비중 권장."
         risk = f"중기 추세(EMA50) 정배열 미완성 구간으로 가짜 반등(Fakeout) 위험 높음 — 0.5x 수량 및 손절({stop1}) 엄수."
@@ -242,11 +242,13 @@ def _resolve_gemini_models(cfg: dict) -> List[str]:
     return list(dict.fromkeys(raw_candidates))
 
 
-def _initial_thinking_config(model: str) -> Optional[dict]:
+def _initial_thinking_config(model: str, thinking_level: Optional[str] = None) -> Optional[dict]:
     """Pick a fast, compatible thinkingConfig for the target Gemini generation."""
     m = model.lower()
     if "2.5" in m:
         return {"thinkingBudget": 0}
+    if thinking_level and ("3." in m or "4-" in m):
+        return {"thinkingLevel": thinking_level}
     if "flash-lite" in m:
         return {"thinkingLevel": "minimal"}
     if "3." in m or "4-" in m:
@@ -262,6 +264,7 @@ def _request_single_model_json(
     timeout_sec: int,
     max_retries: int,
     sleep_fn: Callable[[float], None],
+    thinking_level: Optional[str] = None,
 ) -> Tuple[Optional[dict], str, bool]:
     """Call a single Gemini model. Returns (parsed_dict, error_reason, can_try_fallback)."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -274,7 +277,7 @@ def _request_single_model_json(
         "responseSchema": schema,
         "temperature": 0.3,
     }
-    thinking_cfg = _initial_thinking_config(model)
+    thinking_cfg = _initial_thinking_config(model, thinking_level=thinking_level)
     if thinking_cfg:
         gen_config["thinkingConfig"] = thinking_cfg
 
@@ -336,6 +339,7 @@ def _call_gemini_json(
     schema: dict,
     cfg: dict,
     sleep_fn: Callable[[float], None] = time.sleep,
+    thinking_level: Optional[str] = None,
 ) -> Tuple[Optional[dict], str, str]:
     """Call Gemini REST generateContent across candidate models with retries and fallback.
 
@@ -359,6 +363,7 @@ def _call_gemini_json(
             timeout_sec=timeout_sec,
             max_retries=max_retries,
             sleep_fn=sleep_fn,
+            thinking_level=thinking_level,
         )
         if parsed is not None:
             return parsed, model, ""
@@ -536,8 +541,8 @@ def generate_breakout_ai_opinions(
     lines = _format_candidate_prompt_lines(subset)
     if track_label.upper() == "ALIGNED":
         focus = (
-            "최근 10거래일 내 EMA 10>20>50 3중 정배열을 신규 완성한 정배열 돌파 후보입니다.\n"
-            "추세 안착 신뢰도, 단기 이격 과열 여부, EMA20 손절 기준 진입 전략을 중심으로 분석하세요."
+            "최근 3개월간 정배열 없이 하락 추세를 거친 뒤 최근 10거래일 내 EMA 10>20>50 3중 정배열로 신규 전환된 추세 반전 종목입니다.\n"
+            "하락 추세 탈출 신뢰도, 단기 이격 과열 여부, EMA20 손절 기준 진입 전략을 중심으로 분석하세요."
         )
     else:
         focus = (

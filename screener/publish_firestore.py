@@ -236,9 +236,9 @@ def _delete_refs_in_batches(db, doc_refs: list) -> int:
 
 def cleanup_old_runs(db, retain_charts: int = 30, retain_runs: int = 180) -> Dict[str, int]:
     """Dual-tier Firestore retention policy:
-    - Latest `retain_charts` trading runs: keep run doc + all chart subcollection docs.
-    - `retain_charts + 1` .. `retain_runs`: keep run doc, delete chart subcollection docs.
-    - Older than `retain_runs`: delete both chart subcollection docs and the run doc.
+    - Latest `retain_charts` trading runs: keep run doc + all chart/deep_report subcollection docs.
+    - `retain_charts + 1` .. `retain_runs`: keep run doc, delete chart/deep_report subcollection docs.
+    - Older than `retain_runs`: delete subcollection docs and the run doc.
     """
     keep_charts = max(1, int(retain_charts))
     keep_runs = max(keep_charts, int(retain_runs))
@@ -250,23 +250,31 @@ def cleanup_old_runs(db, retain_charts: int = 30, retain_runs: int = 180) -> Dic
     )
 
     chart_refs_to_delete = []
+    deep_refs_to_delete = []
     run_refs_to_delete = []
 
     for idx, run_ref in enumerate(run_refs):
         if idx < keep_charts:
             continue
         chart_refs_to_delete.extend(list(run_ref.collection("charts").list_documents()))
+        deep_refs_to_delete.extend(list(run_ref.collection("deep_reports").list_documents()))
         if idx >= keep_runs:
             run_refs_to_delete.append(run_ref)
 
     deleted_charts = _delete_refs_in_batches(db, chart_refs_to_delete)
+    deleted_deep_reports = _delete_refs_in_batches(db, deep_refs_to_delete)
     deleted_runs = _delete_refs_in_batches(db, run_refs_to_delete)
 
     print(
         f"[CLEANUP] Retention: {keep_charts} chart runs / {keep_runs} run docs | "
-        f"Total runs={len(run_refs)} | Deleted {deleted_charts} chart docs, {deleted_runs} run docs."
+        f"Total runs={len(run_refs)} | Deleted {deleted_charts} chart docs, "
+        f"{deleted_deep_reports} deep report docs, {deleted_runs} run docs."
     )
-    return {"deleted_charts": deleted_charts, "deleted_runs": deleted_runs}
+    return {
+        "deleted_charts": deleted_charts,
+        "deleted_deep_reports": deleted_deep_reports,
+        "deleted_runs": deleted_runs,
+    }
 
 
 def publish_to_firestore(

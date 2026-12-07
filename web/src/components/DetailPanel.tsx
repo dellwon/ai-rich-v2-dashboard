@@ -3,12 +3,15 @@ import {
   BrainCircuit,
   Briefcase,
   Calculator,
+  Copy,
+  FileSearch,
   Flame,
   Layers,
   Newspaper,
   Plus,
   ShieldAlert,
   Sparkles,
+  Star,
   Target,
   TrendingUp,
 } from "lucide-react";
@@ -32,6 +35,14 @@ interface DetailPanelProps {
   holding?: PortfolioPosition | null;
   portfolioOpinion?: PortfolioAiOpinion | null;
   onOpenBuyModal?: (c: Candidate, recQty: number) => void;
+  isWatchlisted?: boolean;
+  watchlistFull?: boolean;
+  onToggleWatchlist?: (c: Candidate) => void;
+  hasDeepReport?: boolean;
+  deepReportVerdict?: string;
+  onOpenDeepReport?: () => void;
+  onCopyDeepPrompt?: () => void;
+  copiedDeepPrompt?: boolean;
 }
 
 function getPortfolioActionStyle(action: string): string {
@@ -77,6 +88,14 @@ export function DetailPanel({
   holding,
   portfolioOpinion,
   onOpenBuyModal,
+  isWatchlisted,
+  watchlistFull,
+  onToggleWatchlist,
+  hasDeepReport,
+  deepReportVerdict,
+  onOpenDeepReport,
+  onCopyDeepPrompt,
+  copiedDeepPrompt,
 }: DetailPanelProps) {
   if (!candidate) {
     return (
@@ -118,13 +137,38 @@ export function DetailPanel({
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="text-right">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="text-right mr-1">
               <div className="text-[11px] text-[#94A3B8]">현재가</div>
               <div className="text-lg font-bold font-mono-num text-[#F8FAFC]">
                 {formatPrice(candidate.close, candidate.market)}
               </div>
             </div>
+            {onToggleWatchlist && (
+              <button
+                type="button"
+                onClick={() => onToggleWatchlist(candidate)}
+                disabled={!isWatchlisted && watchlistFull}
+                title={
+                  isWatchlisted
+                    ? "일일 심층 분석 Watchlist에서 제거"
+                    : watchlistFull
+                      ? "Watchlist는 최대 10종목까지 등록 가능합니다"
+                      : "일일 심층 분석 Watchlist에 등록 (매일 아침 자동 심층 리포트 생성)"
+                }
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  isWatchlisted
+                    ? "border-[#F59E0B]/60 bg-[#F59E0B]/15 text-[#FBBF24] hover:bg-[#F59E0B]/25"
+                    : "border-[#334155] bg-[#1A1E2F] text-[#CBD5E1] hover:bg-[#1E293B]"
+                }`}
+              >
+                <Star
+                  className={`h-3.5 w-3.5 ${isWatchlisted ? "fill-[#F59E0B] text-[#F59E0B]" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>{isWatchlisted ? "관찰 중" : "심층 관찰"}</span>
+              </button>
+            )}
             {onOpenBuyModal && (
               <button
                 type="button"
@@ -156,10 +200,10 @@ export function DetailPanel({
             <Layers className="h-4 w-4 text-[#22D3EE] shrink-0 mt-0.5" aria-hidden="true" />
             <div>
               <strong className="text-[#67E8F9]">
-                최근 10거래일 내 3중 정배열 돌파 완성 (정배열 {candidate.aligned_days ?? 1}일차):
+                3개월 무정배열 하락 후 최근 10거래일 내 3중 정배열 신규 전환 (정배열 {candidate.aligned_days ?? 1}일차):
               </strong>{" "}
-              선제 돌파 구간을 지나 <strong className="font-mono-num">EMA 10 &gt; 20 &gt; 50</strong> 완전 정배열에
-              신규 안착한 추세 초입 종목입니다. 정상 리스크(<strong className="font-mono-num">1.0x</strong>) 기준 권장 수량이 산출됩니다.
+              최근 3개월간 정배열 없이 하락 추세를 거친 뒤 <strong className="font-mono-num">EMA 10 &gt; 20 &gt; 50</strong>{" "}
+              완전 정배열에 신규 안착한 추세 반전 초입 종목입니다. 정상 리스크(<strong className="font-mono-num">1.0x</strong>) 기준 권장 수량이 산출됩니다.
             </div>
           </div>
         )}
@@ -375,6 +419,48 @@ export function DetailPanel({
                 <span>최신 뉴스: {candidate.news_headline}</span>
               </div>
             )
+          )}
+
+          {(onOpenDeepReport || onCopyDeepPrompt) && (
+            <div className="pt-2.5 border-t border-[#334155]/70 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenDeepReport && (
+                  <button
+                    type="button"
+                    onClick={onOpenDeepReport}
+                    disabled={!hasDeepReport}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      hasDeepReport
+                        ? "border-[#38BDF8]/50 bg-[#38BDF8]/15 text-[#7DD3FC] hover:bg-[#38BDF8]/25 cursor-pointer"
+                        : "border-[#334155] bg-[#0F172A] text-[#64748B] cursor-not-allowed"
+                    }`}
+                  >
+                    <FileSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {hasDeepReport
+                        ? `심층 리포트 보기${deepReportVerdict ? ` (${deepReportVerdict})` : ""}`
+                        : "심층 리포트 미생성"}
+                    </span>
+                  </button>
+                )}
+                {onCopyDeepPrompt && (
+                  <button
+                    type="button"
+                    onClick={onCopyDeepPrompt}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#334155] bg-[#0F172A] px-3 py-1.5 text-xs font-medium text-[#E2E8F0] hover:bg-[#1E293B] transition-colors cursor-pointer"
+                  >
+                    <Copy className="h-3.5 w-3.5 text-[#38BDF8]" aria-hidden="true" />
+                    <span>{copiedDeepPrompt ? "프롬프트 복사됨!" : "심층 프롬프트 복사"}</span>
+                  </button>
+                )}
+              </div>
+              {!hasDeepReport && (
+                <p className="text-[11px] text-[#64748B]">
+                  상단 <strong>★ 심층 관찰</strong> 등록 시 매일 자동 생성되며, GitHub Actions{" "}
+                  <strong>Deep Stock Analysis</strong> 수동 실행으로도 즉시 생성됩니다.
+                </p>
+              )}
+            </div>
           )}
         </div>
       </div>

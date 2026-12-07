@@ -16,6 +16,8 @@ interface ScreenerTableProps {
   sortAsc: boolean;
   onSort: (k: SortKey) => void;
   ownedTickers?: ReadonlySet<string>;
+  deepReportTickers?: ReadonlySet<string>;
+  watchlistTickers?: ReadonlySet<string>;
 }
 
 function SignalBadge({ signal, alignedDays }: { signal: SignalType; alignedDays?: number }) {
@@ -99,6 +101,8 @@ export function ScreenerTable({
   sortAsc,
   onSort,
   ownedTickers,
+  deepReportTickers,
+  watchlistTickers,
 }: ScreenerTableProps) {
   const renderSortBtn = (key: SortKey, label: string) => (
     <button
@@ -190,6 +194,19 @@ export function ScreenerTable({
                           {ownedTickers?.has(normalizeTicker(c.ticker)) && (
                             <span className="rounded border border-[#C084FC]/45 bg-[#A855F7]/15 px-1.5 py-0.2 text-[9px] font-semibold text-[#D8B4FE]">
                               보유
+                            </span>
+                          )}
+                          {watchlistTickers?.has(normalizeTicker(c.ticker)) && (
+                            <span
+                              className="rounded border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-1 py-0.2 text-[9px] font-semibold text-[#FBBF24]"
+                              title="심층 관찰 등록 종목"
+                            >
+                              ★
+                            </span>
+                          )}
+                          {deepReportTickers?.has(normalizeTicker(c.ticker)) && (
+                            <span className="rounded border border-[#38BDF8]/45 bg-[#38BDF8]/15 px-1.5 py-0.2 text-[9px] font-semibold text-[#7DD3FC]">
+                              심층
                             </span>
                           )}
                         </div>

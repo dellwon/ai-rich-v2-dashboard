@@ -7,6 +7,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -28,20 +29,24 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { auth, db, googleProvider, OWNER_EMAIL } from "./lib/firebase";
-import { normalizeTicker } from "./lib/sizing";
+import { buildDeepAnalysisPrompt } from "./lib/deepAnalysisPrompt";
+import { calcPositionSizing, normalizeTicker } from "./lib/sizing";
 import type {
   Candidate,
   ChartBar,
+  DeepAnalysisReport,
   MarketCode,
   MarketRegime,
   PortfolioPosition,
   ScreenerRun,
   SignalType,
   UserSettings,
+  WatchlistItem,
 } from "./types";
 import { AuthGate } from "./components/AuthGate";
 import { ScreenerTable, type SortKey } from "./components/ScreenerTable";
 import { DetailPanel } from "./components/DetailPanel";
+import { DeepAnalysisDrawer } from "./components/DeepAnalysisDrawer";
 import { PortfolioView } from "./components/PortfolioView";
 import { PortfolioModal } from "./components/PortfolioModal";
 
@@ -99,6 +104,10 @@ export default function App() {
   const [chartLoading, setChartLoading] = useState(false);
 
   const [positions, setPositions] = useState<PortfolioPosition[]>([]);
+  const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
+  const [deepReportsByTicker, setDeepReportsByTicker] = useState<Record<string, DeepAnalysisReport>>({});
+  const [deepDrawerOpen, setDeepDrawerOpen] = useState(false);
+  const [copiedDeepPrompt, setCopiedDeepPrompt] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalCandidate, setModalCandidate] = useState<Candidate | null>(null);
   const [modalExisting, setModalExisting] = useState<PortfolioPosition | null>(null);
@@ -180,6 +189,24 @@ export default function App() {
       } catch {
         // Ignore if rules not deployed yet or collection empty
       }
+
+      try {
+        const wSnap = await getDocs(collection(db, "user_watchlists", user.uid, "items"));
+        if (!cancelled) {
+          const loadedWatch: WatchlistItem[] = wSnap.docs.map((d) => {
+            const raw = d.data();
+            return {
+              ticker: String(raw.ticker ?? d.id),
+              name: String(raw.name ?? raw.ticker ?? d.id),
+              market: raw.market === "KR" ? "KR" : "US",
+              addedAt: raw.addedAt,
+            };
+          });
+          setWatchlist(loadedWatch);
+        }
+      } catch {
+        // Ignore if rules not deployed yet or watchlist empty
+      }
     };
 
     loadData();
@@ -219,6 +246,41 @@ export default function App() {
   }, [positions]);
 
   const ownedTickers = useMemo(() => new Set(holdingByTicker.keys()), [holdingByTicker]);
+  const watchlistTickers = useMemo(
+    () => new Set(watchlist.map((w) => normalizeTicker(w.ticker))),
+    [watchlist],
+  );
+  const deepReportTickers = useMemo(() => {
+    const s = new Set<string>(Object.keys(deepReportsByTicker));
+    for (const t of currentRun?.deepReportTickers ?? []) {
+      s.add(normalizeTicker(t));
+    }
+    return s;
+  }, [deepReportsByTicker, currentRun]);
+
+  // Real-time subscription to deep_reports for the selected scanDate
+  useEffect(() => {
+    if (!isOwner || !currentRun?.scanDate) {
+      setDeepReportsByTicker({});
+      return;
+    }
+    const q = collection(db, "screener_runs", currentRun.scanDate, "deep_reports");
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const next: Record<string, DeepAnalysisReport> = {};
+        snap.docs.forEach((d) => {
+          const data = d.data() as DeepAnalysisReport;
+          next[normalizeTicker(data.ticker || d.id)] = data;
+        });
+        setDeepReportsByTicker(next);
+      },
+      () => {
+        setDeepReportsByTicker({});
+      },
+    );
+    return () => unsub();
+  }, [isOwner, currentRun?.scanDate]);
 
   // Load chart bars for selected ticker
   useEffect(() => {
@@ -393,6 +455,52 @@ export default function App() {
     const docId = normalizeTicker(ticker);
     await deleteDoc(doc(db, "user_portfolios", user.uid, "positions", docId));
     setPositions((prev) => prev.filter((p) => normalizeTicker(p.ticker) !== docId));
+  };
+
+  const handleToggleWatchlist = async (c: Candidate) => {
+    if (!user) return;
+    const docId = normalizeTicker(c.ticker);
+    const exists = watchlistTickers.has(docId);
+    const ref = doc(db, "user_watchlists", user.uid, "items", docId);
+    if (exists) {
+      await deleteDoc(ref);
+      setWatchlist((prev) => prev.filter((w) => normalizeTicker(w.ticker) !== docId));
+      return;
+    }
+    if (watchlist.length >= 10) return;
+    const nextItem: WatchlistItem = {
+      ticker: docId,
+      name: c.name || docId,
+      market: c.market,
+    };
+    await setDoc(ref, {
+      ...nextItem,
+      addedAt: serverTimestamp(),
+    });
+    setWatchlist((prev) => [nextItem, ...prev.filter((w) => normalizeTicker(w.ticker) !== docId)]);
+  };
+
+  const handleCopyDeepPrompt = async () => {
+    if (!selectedCandidate || !currentRun) return;
+    const regime = selectedCandidate.market === "KR" ? currentRun.krRegime : currentRun.usRegime;
+    const regimeFactor = selectedCandidate.market === "KR" ? currentRun.krFactor : currentRun.usFactor;
+    const holding = holdingByTicker.get(normalizeTicker(selectedCandidate.ticker)) ?? null;
+    const prompt = buildDeepAnalysisPrompt({
+      candidate: selectedCandidate,
+      bars: chartBars,
+      settings,
+      usdkrw: currentRun.usdkrw,
+      regime,
+      regimeFactor,
+      holding,
+    });
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopiedDeepPrompt(true);
+      window.setTimeout(() => setCopiedDeepPrompt(false), 2000);
+    } catch {
+      // Clipboard API blocked in non-secure context
+    }
   };
 
   const handleSignIn = async () => {
@@ -853,8 +961,8 @@ export default function App() {
                 <Layers className="h-4 w-4 text-[#22D3EE] shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="space-y-1">
                   <div>
-                    <strong className="text-[#67E8F9]">정배열 돌파 트랙 (최근 10거래일 내 EMA 10 &gt; 20 &gt; 50 신규 완성):</strong>{" "}
-                    선제 돌파 구간을 지나 3대 이동평균선이 모두 정배열을 완성하며 주가가 그 위에 안착한 종목을 최신 완성순(1일차 우선)으로 모았습니다.
+                    <strong className="text-[#67E8F9]">정배열 돌파 트랙 (3개월 무정배열 하락 후 최근 10거래일 내 EMA 10 &gt; 20 &gt; 50 신규 완성):</strong>{" "}
+                    최근 3개월간 정배열 없이 하락 추세를 거치다 3대 이동평균선 정배열로 신규 전환해 주가가 그 위에 안착한 종목을 최신 완성순(1일차 우선)으로 모았습니다.
                   </div>
                   {currentRun.alignedBreakouts === undefined && (
                     <div className="text-[11px] text-[#FBBF24]">
@@ -917,6 +1025,8 @@ export default function App() {
                     sortAsc={sortAsc}
                     onSort={handleSort}
                     ownedTickers={ownedTickers}
+                    deepReportTickers={deepReportTickers}
+                    watchlistTickers={watchlistTickers}
                   />
                 )}
               </div>
@@ -941,12 +1051,49 @@ export default function App() {
                       : null
                   }
                   onOpenBuyModal={handleOpenBuyFromCandidate}
+                  isWatchlisted={
+                    selectedCandidate ? watchlistTickers.has(normalizeTicker(selectedCandidate.ticker)) : false
+                  }
+                  watchlistFull={watchlist.length >= 10}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  hasDeepReport={
+                    selectedCandidate
+                      ? Boolean(deepReportsByTicker[normalizeTicker(selectedCandidate.ticker)])
+                      : false
+                  }
+                  deepReportVerdict={
+                    selectedCandidate
+                      ? deepReportsByTicker[normalizeTicker(selectedCandidate.ticker)]?.verdict
+                      : undefined
+                  }
+                  onOpenDeepReport={() => setDeepDrawerOpen(true)}
+                  onCopyDeepPrompt={handleCopyDeepPrompt}
+                  copiedDeepPrompt={copiedDeepPrompt}
                 />
               </div>
             </div>
           </>
         )}
       </main>
+
+      <DeepAnalysisDrawer
+        open={deepDrawerOpen}
+        onClose={() => setDeepDrawerOpen(false)}
+        report={
+          selectedCandidate
+            ? (deepReportsByTicker[normalizeTicker(selectedCandidate.ticker)] ?? null)
+            : null
+        }
+        candidate={selectedCandidate}
+        onCopyPrompt={handleCopyDeepPrompt}
+        copiedPrompt={copiedDeepPrompt}
+        onOpenBuyModal={(c) => {
+          if (!currentRun) return;
+          const factor = c.market === "KR" ? currentRun.krFactor : currentRun.usFactor;
+          const sizing = calcPositionSizing(c, settings, currentRun.usdkrw, factor);
+          handleOpenBuyFromCandidate(c, sizing.recQty);
+        }}
+      />
 
       <PortfolioModal
         open={modalOpen}

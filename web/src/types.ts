@@ -120,6 +120,53 @@ export interface ScreenerRun {
   alignedBreakouts?: Candidate[];
   earlyBreakouts?: Candidate[];
   priceMap?: Record<string, PriceSnapshot>;
+  deepReportTickers?: string[];
+}
+
+export interface WatchlistItem {
+  ticker: string;
+  name: string;
+  market: MarketCode;
+  addedAt?: unknown;
+}
+
+export interface DeepAnalysisChecklistItem {
+  item: string;
+  status: "PASS" | "WARN" | "FAIL" | string;
+  note: string;
+}
+
+export interface DeepAnalysisReport {
+  ticker: string;
+  name: string;
+  market: MarketCode;
+  scanDate: string;
+  generatedAt: string;
+  triggerSource: string;
+  aiSource: string;
+  fallbackReason?: string;
+  verdict: "GO" | "WAIT" | "SKIP" | string;
+  confidence: number;
+  thesis: string;
+  technicalDiagnosis: {
+    trendStructure: string;
+    volumeProfile: string;
+    fakeoutRisk: "LOW" | "MEDIUM" | "HIGH" | string;
+  };
+  fundamentalAndCatalyst: {
+    catalysts: string[];
+    earningsRisk: string;
+    macroAlignment: string;
+  };
+  bearCase: string[];
+  executionPlan: {
+    entryStrategy: string;
+    stopProtocol: string;
+    trailingPlan: string;
+  };
+  checklist: DeepAnalysisChecklistItem[];
+  fundamentalsSnapshot?: Record<string, string | number | null | undefined>;
+  newsHeadlines?: string[];
 }
 
 export interface UserSettings {

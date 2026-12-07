@@ -263,6 +263,20 @@ def evaluate_aligned_breakout(
     if aligned_days < 1 or aligned_days > lookback:
         return None
 
+    # Require prior ~3 months (63 trading days) with zero 3-EMA alignment and clear downtrend
+    prior_days = int(cfg.get("aligned_prior_no_align_days", 63))
+    start_idx = len(d) - aligned_days
+    if start_idx < prior_days:
+        return None
+    if aligned_flags[start_idx - prior_days : start_idx].any():
+        return None
+    prior_df = d.iloc[start_idx - prior_days : start_idx]
+    below_ema50_days = int((prior_df["Close"] < prior_df["EMA50"]).sum())
+    min_down = int(cfg.get("aligned_min_downtrend_days", 15))
+    ema50_declined = float(prior_df["EMA50"].iloc[-1]) < float(prior_df["EMA50"].iloc[0])
+    if below_ema50_days < min_down or not ema50_declined:
+        return None
+
     # Require short/mid EMAs trending upward
     if not (e10 > float(d["EMA10"].iloc[-4]) and e20 >= float(d["EMA20"].iloc[-4])):
         return None

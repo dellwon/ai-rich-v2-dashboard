@@ -12,6 +12,7 @@ from screener.ai_opinion import (
     quant_baseline_opinion,
 )
 from screener.config import DEFAULT_CONFIG
+from screener.deep_analysis import generate_deep_report, select_deep_analysis_targets
 from screener.engine import (
     evaluate,
     evaluate_aligned_breakout,
@@ -172,13 +173,19 @@ def test_price_snapshot_and_early_ai_opinion():
 
 def test_cleanup_old_runs_dual_retention():
     class _FakeDocRef:
-        def __init__(self, doc_id: str, charts: dict[str, "_FakeDocRef"] | None = None):
+        def __init__(
+            self,
+            doc_id: str,
+            charts: dict[str, "_FakeDocRef"] | None = None,
+            deep_reports: dict[str, "_FakeDocRef"] | None = None,
+        ):
             self.id = doc_id
             self._charts = charts if charts is not None else {}
+            self._deep_reports = deep_reports if deep_reports is not None else {}
 
         def collection(self, name: str):
-            assert name == "charts"
-            return _FakeCollection(self._charts)
+            assert name in {"charts", "deep_reports"}
+            return _FakeCollection(self._charts if name == "charts" else self._deep_reports)
 
     class _FakeCollection:
         def __init__(self, store: dict[str, _FakeDocRef]):
@@ -213,7 +220,11 @@ def test_cleanup_old_runs_dual_retention():
 
     dates = ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"]
     runs = {
-        d: _FakeDocRef(d, {"AAPL": _FakeDocRef(f"{d}:AAPL"), "NVDA": _FakeDocRef(f"{d}:NVDA")})
+        d: _FakeDocRef(
+            d,
+            {"AAPL": _FakeDocRef(f"{d}:AAPL"), "NVDA": _FakeDocRef(f"{d}:NVDA")},
+            {"NVDA": _FakeDocRef(f"{d}:deep:NVDA")},
+        )
         for d in dates
     }
     db = _FakeDB(runs)
@@ -221,22 +232,32 @@ def test_cleanup_old_runs_dual_retention():
     stats = cleanup_old_runs(db, retain_charts=2, retain_runs=4)
     deleted_ids = {ref.id for ref in db.deleted_refs}
 
-    assert stats == {"deleted_charts": 6, "deleted_runs": 1}
+    assert stats == {"deleted_charts": 6, "deleted_deep_reports": 3, "deleted_runs": 1}
     # Latest 2 runs (11-05, 11-04): untouched
     assert "2026-11-05" not in deleted_ids
     assert "2026-11-04" not in deleted_ids
     assert "2026-11-05:AAPL" not in deleted_ids
     assert "2026-11-04:NVDA" not in deleted_ids
-    # Middle runs (11-03, 11-02): charts deleted, run docs retained
+    assert "2026-11-04:deep:NVDA" not in deleted_ids
+    # Middle runs (11-03, 11-02): charts & deep_reports deleted, run docs retained
     assert "2026-11-03" not in deleted_ids
     assert "2026-11-02" not in deleted_ids
-    assert {"2026-11-03:AAPL", "2026-11-03:NVDA", "2026-11-02:AAPL", "2026-11-02:NVDA"}.issubset(deleted_ids)
-    # Oldest run (11-01): both charts and run doc deleted
-    assert {"2026-11-01", "2026-11-01:AAPL", "2026-11-01:NVDA"}.issubset(deleted_ids)
+    assert {
+        "2026-11-03:AAPL",
+        "2026-11-03:NVDA",
+        "2026-11-03:deep:NVDA",
+        "2026-11-02:AAPL",
+        "2026-11-02:NVDA",
+        "2026-11-02:deep:NVDA",
+    }.issubset(deleted_ids)
+    # Oldest run (11-01): charts, deep_reports, and run doc deleted
+    assert {"2026-11-01", "2026-11-01:AAPL", "2026-11-01:NVDA", "2026-11-01:deep:NVDA"}.issubset(
+        deleted_ids
+    )
 
 
 def test_aligned_10d_breakout():
-    # _make_early_1m_df recovers from a downtrend and completes 3-EMA alignment within recent 10 bars
+    # 1) _make_early_1m_df recovers from a 3-month downtrend (no prior alignment) and completes 3-EMA alignment within 10 bars
     df_recent = _make_early_1m_df(120)
     res = evaluate_aligned_breakout("MTD", df_recent, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
     assert res is not None
@@ -244,9 +265,33 @@ def test_aligned_10d_breakout():
     assert 1 <= res["aligned_days"] <= 10
     assert res["rec_qty"] > 0
 
-    # Long-established uptrend (>10 trading days already aligned) must be excluded
+    # 2) Long-established uptrend (>10 trading days already aligned) must be excluded
     df_old_trend = _make_breakout_df(120)
     assert evaluate_aligned_breakout("NVDA", df_old_trend, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+
+    # 3) Pullback & re-alignment after prior alignment within the past 3 months must be excluded
+    n = 140
+    dates_re = pd.bdate_range("2026-01-02", periods=n)
+    up_prior = np.linspace(90.0, 130.0, n - 25)
+    dip = np.linspace(128.0, 118.0, 15)
+    rebound = np.linspace(120.0, 133.0, 10)
+    c_re = np.concatenate([up_prior, dip, rebound])
+    df_realign = pd.DataFrame(
+        {"Open": c_re * 0.997, "High": c_re * 1.008, "Low": c_re * 0.992, "Close": c_re, "Volume": np.full(n, 2_000_000.0)},
+        index=dates_re,
+    )
+    assert evaluate_aligned_breakout("AAPL", df_realign, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+
+    # 4) Flat sideways base without a prior downtrend must be excluded
+    dates_flat = pd.bdate_range("2026-01-02", periods=120)
+    flat_base = np.full(108, 100.0) + np.sin(np.arange(108)) * 0.3
+    pop = np.linspace(101.0, 108.0, 12)
+    c_flat = np.concatenate([flat_base, pop])
+    df_flat = pd.DataFrame(
+        {"Open": c_flat * 0.998, "High": c_flat * 1.005, "Low": c_flat * 0.995, "Close": c_flat, "Volume": np.full(120, 2_000_000.0)},
+        index=dates_flat,
+    )
+    assert evaluate_aligned_breakout("IBM", df_flat, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
 
 
 def _sample_candidates_df() -> pd.DataFrame:
@@ -600,3 +645,98 @@ def test_generate_ai_opinions_model_404_fallback(monkeypatch):
     assert reason == ""
     assert briefing == "폴백 모델 성공 브리핑"
     assert df[df["ticker"] == "NVDA"].iloc[0]["ai_source"] == "gemini"
+
+
+def test_select_deep_analysis_targets_priority_and_cap():
+    run_doc = {
+        "portfolioOpinions": {
+            "MSFT": {"action": "손절주의"},
+            "AAPL": {"action": "보유유지"},
+            "TSLA": {"action": "부분익절"},
+        },
+        "top20": [
+            {"ticker": "NVDA", "signal": "BREAKOUT"},
+            {"ticker": "MSFT", "signal": "BREAKOUT"},
+            {"ticker": "AMD", "signal": "WATCH"},
+            {"ticker": "AVGO", "signal": "BREAKOUT"},
+        ],
+    }
+    watchlist = [
+        {"ticker": "005930.KS", "name": "삼성전자"},
+        {"ticker": "TSLA", "name": "Tesla"},
+        {"ticker": "META", "name": "Meta"},
+    ]
+    targets = select_deep_analysis_targets(run_doc, watchlist, max_daily=5, top_n=3)
+    tickers = [t["ticker"] for t in targets]
+    sources = {t["ticker"]: t["triggerSource"] for t in targets}
+
+    # Priority: alert holdings (MSFT, TSLA) -> watchlist (005930.KS, META) -> top_pick (NVDA; capped at 5)
+    assert tickers == ["MSFT", "TSLA", "005930.KS", "META", "NVDA"]
+    assert sources["MSFT"] == "alert_holding"
+    assert sources["TSLA"] == "alert_holding"
+    assert sources["005930.KS"] == "watchlist"
+    assert sources["NVDA"] == "top_pick"
+
+
+def test_generate_deep_report_gemini_and_fallback(monkeypatch):
+    context = {
+        "ticker": "NVDA",
+        "name": "NVIDIA",
+        "market": "US",
+        "scanDate": "2026-12-07",
+        "triggerSource": "top_pick",
+        "usRegime": "RISK_ON",
+        "krRegime": "CAUTION",
+        "candidate": {
+            "ticker": "NVDA",
+            "signal": "BREAKOUT",
+            "close": 147.5,
+            "entry": 147.5,
+            "stop_1": 144.0,
+            "stop_2": 141.0,
+            "target_2r": 157.5,
+            "vol_ratio": 2.1,
+            "ret60_pct": 24.5,
+            "box_range_pct": 4.2,
+        },
+        "priceSnap": {"close": 147.5, "ema10": 144.0, "ema20": 141.0, "ema50": 132.0},
+        "holding": None,
+        "fundamentals": {"sector": "Technology", "forwardPE": 32.5, "nextEarningsDate": "2027-02-20", "daysToEarnings": 75},
+        "headlines": ["NVIDIA unveils next-gen rack architecture"],
+    }
+
+    # 1) Offline Quant fallback when key is absent
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    q_rep = generate_deep_report(context, DEFAULT_CONFIG)
+    assert "Quant-Rule" in q_rep["aiSource"]
+    assert q_rep["verdict"] == "GO"
+    assert len(q_rep["bearCase"]) == 3
+    assert len(q_rep["checklist"]) == 5
+
+    # 2) Gemini 4 Hydrogen with medium thinkingLevel
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    captured: dict = {}
+
+    def _fake_deep_post(url, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["thinking"] = (json or {}).get("generationConfig", {}).get("thinkingConfig")
+        body = (
+            '{"verdict": "GO", "confidence": 86, '
+            '"thesis": "정배열 돌파와 데이터센터 수주 모멘텀이 결합된 최우선 진입 구간.", '
+            '"technicalDiagnosis": {"trendStructure": "EMA 10>20>50 정배열 확장", "volumeProfile": "2.1x 거래량 돌파", "fakeoutRisk": "LOW"}, '
+            '"fundamentalAndCatalyst": {"catalysts": ["AI 랙 신제품 출시"], "earningsRisk": "실적 D-75로 여유", "macroAlignment": "RISK_ON 적합"}, '
+            '"bearCase": ["매크로 금리 급등", "단기 과열 차익매물", "경쟁사 가격 인하"], '
+            '"executionPlan": {"entryStrategy": "147.5 돌파 매수", "stopProtocol": "144 이탈 50% 축소", "trailingPlan": "2R 후 EMA20 트레일링"}, '
+            '"checklist": [{"item": "시장 국면", "status": "PASS", "note": "RISK_ON"}]}'
+        )
+        return _FakeGeminiResp(200, {"candidates": [{"content": {"parts": [{"text": body}]}}]})
+
+    monkeypatch.setattr("screener.ai_opinion.requests.post", _fake_deep_post)
+    g_rep = generate_deep_report(context, DEFAULT_CONFIG)
+    assert "gemini-4-hydrogen" in captured["url"]
+    assert captured["thinking"] == {"thinkingLevel": "medium"}
+    assert g_rep["aiSource"] == "Gemini API (gemini-4-hydrogen)"
+    assert g_rep["fallbackReason"] == ""
+    assert g_rep["confidence"] == 86
+    assert g_rep["technicalDiagnosis"]["fakeoutRisk"] == "LOW"
+    assert len(g_rep["bearCase"]) == 3
