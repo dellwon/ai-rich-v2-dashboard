@@ -8,7 +8,7 @@ import pandas as pd
 import yfinance as yf
 
 from .market_data import _extract, add_indicators, detect_leverage, fetch_chunked, get_usdkrw
-from .universe import get_ticker_desc, get_ticker_name, get_ticker_sector
+from .universe import classify_sector_group, get_ticker_desc, get_ticker_name, get_ticker_sector
 
 
 def market_regime(index_ticker: str) -> str:
@@ -29,6 +29,68 @@ def market_regime(index_ticker: str) -> str:
         return "CAUTION"
 
 
+def compute_rank_score(
+    ticker: str,
+    sector: str,
+    market: str,
+    signal: str,
+    ret60_pct: float,
+    ret20_pct: float,
+    vol_ratio: float,
+    box_range: float,
+    eff_max_box: float,
+    high52w_ratio: float,
+    avg_dvol: float,
+    cfg: dict,
+    aligned_days: Optional[int] = None,
+) -> Tuple[float, str, float]:
+    """Compute composite ranking score, sector_group ('TECH_SEMI'|'GROWTH'|'CORE'), and tech bonus."""
+    sector_group = classify_sector_group(ticker, sector)
+    if sector_group == "TECH_SEMI":
+        tech_bonus = float(cfg.get("tech_weight_bonus", 12.0))
+    elif sector_group == "GROWTH":
+        tech_bonus = float(cfg.get("growth_weight_bonus", 6.0))
+    else:
+        tech_bonus = 0.0
+
+    base = {
+        "BREAKOUT": 32.0,
+        "MOMENTUM_SURGE": 30.0,
+        "ALIGNED_10D": 28.0,
+        "EARLY_1W": 26.0,
+        "WATCH": 25.0,
+        "EARLY_1M": 22.0,
+        "TREND_PULLBACK": 20.0,
+    }.get(signal, 20.0)
+
+    if signal == "ALIGNED_10D" and aligned_days is not None and 1 <= aligned_days <= 3:
+        base += max(0.0, (4 - aligned_days) * 1.5)
+
+    mom = min(18.0, max(-6.0, ret60_pct * 0.45)) + min(10.0, max(-4.0, ret20_pct * 0.50))
+    vol = min(15.0, max(0.0, (vol_ratio - 0.8) * 10.0))
+
+    if high52w_ratio >= 0.95:
+        high52w = 8.0
+    elif high52w_ratio >= 0.90:
+        high52w = 6.0
+    elif high52w_ratio >= 0.85:
+        high52w = 4.0
+    elif high52w_ratio >= 0.80:
+        high52w = 2.0
+    else:
+        high52w = 0.0
+
+    tight_bonus = min(5.0, max(0.0, (1.15 - (box_range / max(eff_max_box, 0.08))) * 8.0))
+
+    if market == "US":
+        liq_bonus = 4.0 if avg_dvol >= 500_000_000 else (2.0 if avg_dvol >= 100_000_000 else 0.0)
+    else:
+        liq_bonus = 4.0 if avg_dvol >= 200_000_000_000 else (2.0 if avg_dvol >= 50_000_000_000 else 0.0)
+
+    total = round(base + mom + vol + high52w + tight_bonus + liq_bonus + tech_bonus, 1)
+    return total, sector_group, round(tech_bonus, 1)
+
+
 def evaluate(
     t: str,
     df: pd.DataFrame,
@@ -38,9 +100,9 @@ def evaluate(
     equity: float,
     factor: float,
 ) -> Optional[dict]:
-    """3-stage funnel:
+    """3-stage funnel + ATR-adaptive high-beta box & 20d momentum surge detector:
     1) Safety/liquidity (no leverage, min 20d avg dollar volume)
-    2) EMA10 > EMA20 > EMA50 + pullback support + tight box breakout/watch
+    2) EMA10 > EMA20 > EMA50 + ATR-adaptive extension & box/surge/pullback classification
     3) Position sizing (1st/2nd stop loss, 2R target, 1% risk qty capped at max_pos_pct)
     """
     d = add_indicators(df)
@@ -50,32 +112,70 @@ def evaluate(
     close = float(last["Close"])
     if detect_leverage(t):
         return None
-    if float((d["Close"] * d["Volume"]).tail(20).mean()) < cfg["min_dollar_vol"][market]:
+    avg_dvol = float((d["Close"] * d["Volume"]).tail(20).mean())
+    if avg_dvol < cfg["min_dollar_vol"][market]:
         return None
     if not (last["EMA10"] > last["EMA20"] > last["EMA50"] and close > last["EMA50"]):
         return None
-    if close / float(last["EMA20"]) - 1 > cfg["max_extension"]:
+
+    atrp14 = float(last["ATRP14"]) if "ATRP14" in d.columns and pd.notna(last["ATRP14"]) else 0.0
+    eff_max_box = min(
+        float(cfg.get("max_box_range_cap", 0.22)),
+        max(float(cfg["max_box_range"]), atrp14 * float(cfg.get("box_atr_mult", 4.5))),
+    )
+    eff_max_ext = min(
+        float(cfg.get("max_extension_cap", 0.24)),
+        max(float(cfg["max_extension"]), atrp14 * float(cfg.get("ext_atr_mult", 4.5))),
+    )
+
+    if close / float(last["EMA20"]) - 1 > eff_max_ext:
         return None
+
     win = d.iloc[-26:-1]
-    pullback = bool((win["Close"] < win["EMA20"]).any() and (win["Close"] >= win["EMA50"] * 0.99).all())
+    pullback = bool((win["Close"] < win["EMA20"]).any() and (win["Close"] >= win["EMA50"] * 0.985).all())
     box = d.iloc[-11:-1]
     box_high, box_low = float(box["High"].max()), float(box["Low"].min())
     if box_high <= 0:
         return None
-    tight = (box_high - box_low) / box_high <= cfg["max_box_range"]
-    vol_ratio = float(last["Volume"] / last["VolAvg20"]) if last["VolAvg20"] and last["VolAvg20"] > 0 else 0.0
+    box_range = (box_high - box_low) / box_high
+    tight = box_range <= eff_max_box
+
+    vol_ratios_s = (d["Volume"] / d["VolAvg20"]).replace([math.inf, -math.inf], 0.0).fillna(0.0)
+    vol_ratio = float(vol_ratios_s.iloc[-1])
+    max_vr_3d = float(vol_ratios_s.tail(3).max())
+
+    ret20 = float(close / d["Close"].iloc[-21] - 1) if len(d) > 21 else 0.0
+    ret60 = float(close / d["Close"].iloc[-61] - 1) if len(d) > 61 else 0.0
+    high_52w = float(d["High"].tail(252).max())
+    high52w_ratio = close / high_52w if high_52w > 0 else 0.0
+
+    prev_20d_high = float(d["High"].iloc[-21:-1].max())
+    bullish_bar = close >= float(last["Open"])
+    surge_vol_ok = (vol_ratio >= float(cfg.get("surge_min_vol_ratio", 1.5))) or (
+        max_vr_3d >= 1.6 and vol_ratio >= 1.15 and bullish_bar
+    )
+    is_surge = (
+        (close > float(last["EMA10"]))
+        and (close > prev_20d_high)
+        and surge_vol_ok
+        and (ret20 >= float(cfg.get("surge_min_ret20", 0.08)))
+        and (high52w_ratio >= float(cfg.get("surge_min_52w_ratio", 0.85)))
+    )
 
     if pullback and tight and close > box_high and vol_ratio >= cfg["min_vol_ratio"]:
-        sig, entry, stop1 = "BREAKOUT", close, float(last["Low"])
+        sig, entry, stop1, stop2_anchor = "BREAKOUT", close, float(last["Low"]), box_low
+    elif is_surge:
+        stop1 = min(max(float(last["EMA10"]), float(last["EMA20"])), close * 0.995)
+        sig, entry, stop2_anchor = "MOMENTUM_SURGE", close, min(float(last["EMA20"]), box_low, stop1)
     elif pullback and tight and close >= box_high * (1 - cfg["watch_gap"]) and close <= box_high:
-        sig, entry, stop1 = "WATCH", box_high, float(last["EMA20"])
-    elif (win["Low"] <= win["EMA20"] * 1.015).any() and (win["Close"] >= win["EMA50"] * 0.98).all():
-        sig, entry, stop1 = "TREND_PULLBACK", close, float(last["EMA20"])
+        sig, entry, stop1, stop2_anchor = "WATCH", box_high, float(last["EMA20"]), box_low
+    elif (win["Low"] <= win["EMA20"] * 1.02).any() and (win["Close"] >= win["EMA50"] * 0.98).all():
+        sig, entry, stop1, stop2_anchor = "TREND_PULLBACK", close, float(last["EMA20"]), box_low
     else:
         return None
 
     stop1 = min(stop1, entry * 0.995)
-    stop2 = min(box_low, stop1)
+    stop2 = min(stop2_anchor, stop1)
     avg_stop = (stop1 + stop2) / 2.0
     risk_ps = entry - avg_stop
     if risk_ps <= 0:
@@ -84,13 +184,29 @@ def evaluate(
     fxm = fx if market == "US" else 1.0
     qty_risk = math.floor(equity * cfg["risk_pct"] * factor / (risk_ps * fxm))
     qty_cap = math.floor(equity * cfg["max_pos_pct"] / (entry * fxm))
-    ret60 = float(close / d["Close"].iloc[-61] - 1) if len(d) > 61 else 0.0
+    ret60_pct = round(ret60 * 100.0, 1)
+    ret20_pct = round(ret20 * 100.0, 1)
+    sector = get_ticker_sector(t)
+    rank_score, sector_group, tech_bonus = compute_rank_score(
+        ticker=t,
+        sector=sector,
+        market=market,
+        signal=sig,
+        ret60_pct=ret60_pct,
+        ret20_pct=ret20_pct,
+        vol_ratio=vol_ratio,
+        box_range=box_range,
+        eff_max_box=eff_max_box,
+        high52w_ratio=high52w_ratio,
+        avg_dvol=avg_dvol,
+        cfg=cfg,
+    )
 
     return {
         "market": market,
         "ticker": t,
         "name": get_ticker_name(t),
-        "sector": get_ticker_sector(t),
+        "sector": sector,
         "company_desc": get_ticker_desc(t),
         "signal": sig,
         "close": round(close, 2),
@@ -100,8 +216,14 @@ def evaluate(
         "target_2r": round(entry + 2.0 * risk_ps, 2),
         "rec_qty": int(max(0, min(qty_risk, qty_cap))),
         "vol_ratio": round(vol_ratio, 2),
-        "ret60_pct": round(ret60 * 100.0, 1),
-        "box_range_pct": round((box_high - box_low) / box_high * 100.0, 1),
+        "ret60_pct": ret60_pct,
+        "ret20_pct": ret20_pct,
+        "atrp14_pct": round(atrp14 * 100.0, 2),
+        "high52w_ratio": round(high52w_ratio, 3),
+        "box_range_pct": round(box_range * 100.0, 1),
+        "sector_group": sector_group,
+        "tech_bonus": tech_bonus,
+        "rank_score": rank_score,
     }
 
 
@@ -127,7 +249,8 @@ def evaluate_early_breakout(
         return None
     if detect_leverage(t):
         return None
-    if float((d["Close"] * d["Volume"]).tail(20).mean()) < cfg["min_dollar_vol"][market]:
+    avg_dvol = float((d["Close"] * d["Volume"]).tail(20).mean())
+    if avg_dvol < cfg["min_dollar_vol"][market]:
         return None
     if exclude_core and evaluate(t, df, market, cfg, fx, equity, factor) is not None:
         return None
@@ -186,7 +309,8 @@ def evaluate_early_breakout(
 
     box = d.iloc[-11:-1]
     box_high, box_low = float(box["High"].max()), float(box["Low"].min())
-    box_range_pct = round((box_high - box_low) / box_high * 100.0, 1) if box_high > 0 else 0.0
+    box_range = (box_high - box_low) / box_high if box_high > 0 else 0.0
+    box_range_pct = round(box_range * 100.0, 1)
 
     above_50_flags = (d["Close"] > d["EMA50"]).to_numpy()
     days_above = 0
@@ -200,13 +324,35 @@ def evaluate_early_breakout(
     risk_mult = float(cfg.get("early_risk_mult", 0.5))
     qty_risk = math.floor(equity * cfg["risk_pct"] * risk_mult * factor / (risk_ps * fxm))
     qty_cap = math.floor(equity * cfg["max_pos_pct"] / (entry * fxm))
+    ret20 = float(close / d["Close"].iloc[-21] - 1) if len(d) > 21 else 0.0
     ret60 = float(close / d["Close"].iloc[-61] - 1) if len(d) > 61 else 0.0
+    ret60_pct = round(ret60 * 100.0, 1)
+    ret20_pct = round(ret20 * 100.0, 1)
+    atrp14 = float(last["ATRP14"]) if "ATRP14" in d.columns and pd.notna(last["ATRP14"]) else 0.0
+    high_52w = float(d["High"].tail(252).max())
+    high52w_ratio = close / high_52w if high_52w > 0 else 0.0
+    sector = get_ticker_sector(t)
+    eff_max_box = float(cfg.get("max_box_range_cap", 0.22))
+    rank_score, sector_group, tech_bonus = compute_rank_score(
+        ticker=t,
+        sector=sector,
+        market=market,
+        signal=sig,
+        ret60_pct=ret60_pct,
+        ret20_pct=ret20_pct,
+        vol_ratio=vol_ratio,
+        box_range=box_range,
+        eff_max_box=eff_max_box,
+        high52w_ratio=high52w_ratio,
+        avg_dvol=avg_dvol,
+        cfg=cfg,
+    )
 
     return {
         "market": market,
         "ticker": t,
         "name": get_ticker_name(t),
-        "sector": get_ticker_sector(t),
+        "sector": sector,
         "company_desc": get_ticker_desc(t),
         "signal": sig,
         "close": round(close, 2),
@@ -216,10 +362,16 @@ def evaluate_early_breakout(
         "target_2r": round(entry + 2.0 * risk_ps, 2),
         "rec_qty": int(max(0, min(qty_risk, qty_cap))),
         "vol_ratio": round(vol_ratio, 2),
-        "ret60_pct": round(ret60 * 100.0, 1),
+        "ret60_pct": ret60_pct,
+        "ret20_pct": ret20_pct,
+        "atrp14_pct": round(atrp14 * 100.0, 2),
+        "high52w_ratio": round(high52w_ratio, 3),
         "box_range_pct": box_range_pct,
         "days_above_ema50": int(days_above),
         "ema20_50_gap_pct": round((e20 / e50 - 1.0) * 100.0, 2),
+        "sector_group": sector_group,
+        "tech_bonus": tech_bonus,
+        "rank_score": rank_score,
     }
 
 
@@ -241,7 +393,8 @@ def evaluate_aligned_breakout(
         return None
     if detect_leverage(t):
         return None
-    if float((d["Close"] * d["Volume"]).tail(20).mean()) < cfg["min_dollar_vol"][market]:
+    avg_dvol_a = float((d["Close"] * d["Volume"]).tail(20).mean())
+    if avg_dvol_a < cfg["min_dollar_vol"][market]:
         return None
 
     last = d.iloc[-1]
@@ -251,7 +404,7 @@ def evaluate_aligned_breakout(
         return None
     if not (close > e10 > e20 > e50):
         return None
-    if close / e20 - 1 > float(cfg.get("aligned_max_extension", 0.15)):
+    if close / e20 - 1 > float(cfg.get("aligned_max_extension", 0.20)):
         return None
 
     # Count consecutive trading days in full 3-EMA alignment (EMA10 > EMA20 > EMA50)
@@ -299,7 +452,8 @@ def evaluate_aligned_breakout(
 
     box = d.iloc[-11:-1]
     box_high, box_low = float(box["High"].max()), float(box["Low"].min())
-    box_range_pct = round((box_high - box_low) / box_high * 100.0, 1) if box_high > 0 else 0.0
+    box_range = (box_high - box_low) / box_high if box_high > 0 else 0.0
+    box_range_pct = round(box_range * 100.0, 1)
 
     above_50_flags = (d["Close"] > d["EMA50"]).to_numpy()
     days_above = 0
@@ -312,13 +466,36 @@ def evaluate_aligned_breakout(
     fxm = fx if market == "US" else 1.0
     qty_risk = math.floor(equity * cfg["risk_pct"] * factor / (risk_ps * fxm))
     qty_cap = math.floor(equity * cfg["max_pos_pct"] / (entry * fxm))
+    ret20 = float(close / d["Close"].iloc[-21] - 1) if len(d) > 21 else 0.0
     ret60 = float(close / d["Close"].iloc[-61] - 1) if len(d) > 61 else 0.0
+    ret60_pct = round(ret60 * 100.0, 1)
+    ret20_pct = round(ret20 * 100.0, 1)
+    atrp14 = float(last["ATRP14"]) if "ATRP14" in d.columns and pd.notna(last["ATRP14"]) else 0.0
+    high_52w = float(d["High"].tail(252).max())
+    high52w_ratio = close / high_52w if high_52w > 0 else 0.0
+    sector = get_ticker_sector(t)
+    eff_max_box = float(cfg.get("max_box_range_cap", 0.22))
+    rank_score, sector_group, tech_bonus = compute_rank_score(
+        ticker=t,
+        sector=sector,
+        market=market,
+        signal="ALIGNED_10D",
+        ret60_pct=ret60_pct,
+        ret20_pct=ret20_pct,
+        vol_ratio=vol_ratio,
+        box_range=box_range,
+        eff_max_box=eff_max_box,
+        high52w_ratio=high52w_ratio,
+        avg_dvol=avg_dvol_a,
+        cfg=cfg,
+        aligned_days=aligned_days,
+    )
 
     return {
         "market": market,
         "ticker": t,
         "name": get_ticker_name(t),
-        "sector": get_ticker_sector(t),
+        "sector": sector,
         "company_desc": get_ticker_desc(t),
         "signal": "ALIGNED_10D",
         "close": round(close, 2),
@@ -328,11 +505,17 @@ def evaluate_aligned_breakout(
         "target_2r": round(entry + 2.0 * risk_ps, 2),
         "rec_qty": int(max(0, min(qty_risk, qty_cap))),
         "vol_ratio": round(vol_ratio, 2),
-        "ret60_pct": round(ret60 * 100.0, 1),
+        "ret60_pct": ret60_pct,
+        "ret20_pct": ret20_pct,
+        "atrp14_pct": round(atrp14 * 100.0, 2),
+        "high52w_ratio": round(high52w_ratio, 3),
         "box_range_pct": box_range_pct,
         "aligned_days": int(aligned_days),
         "days_above_ema50": int(days_above),
         "ema20_50_gap_pct": round((e20 / e50 - 1.0) * 100.0, 2),
+        "sector_group": sector_group,
+        "tech_bonus": tech_bonus,
+        "rank_score": rank_score,
     }
 
 
@@ -370,6 +553,110 @@ def serialize_chart(df: pd.DataFrame, bars: int = 260) -> List[dict]:
             }
         )
     return out
+
+
+def select_top_buckets(screen_df: pd.DataFrame, cfg: dict) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Select diversified, quality-gated TOP 20 and TOP 50 buckets (TOP 20 is prefix of TOP 50)."""
+    top_n = max(1, int(cfg.get("top_n", 20)))
+    sheet_n = max(top_n, int(cfg.get("sheet_top_n", 50)))
+    if screen_df is None or len(screen_df) == 0:
+        empty = pd.DataFrame() if screen_df is None else screen_df.copy()
+        return empty, empty.copy()
+
+    ranked = screen_df.copy()
+    for col, default in (("rank_score", 0.0), ("ret60_pct", 0.0), ("vol_ratio", 0.0)):
+        if col not in ranked.columns:
+            ranked[col] = default
+    ranked = ranked.sort_values(
+        by=["rank_score", "ret60_pct", "vol_ratio"],
+        ascending=[False, False, False],
+    ).reset_index(drop=True)
+
+    min_ret60 = float(cfg.get("top20_min_ret60_pct", 0.0))
+    min_52w = float(cfg.get("top20_min_52w_ratio", 0.80))
+    min_score = float(cfg.get("top20_min_score", 45.0))
+    max_core_sec_20 = int(cfg.get("top20_max_core_per_sector", 3))
+    max_core_tot_20 = int(cfg.get("top20_max_core_total", 8))
+    max_core_sec_50 = int(cfg.get("top50_max_core_per_sector", 8))
+
+    rows = ranked.to_dict(orient="records")
+
+    def _sector_key(row: dict) -> str:
+        return str(row.get("sector") or "기타").strip() or "기타"
+
+    def _is_core(row: dict) -> bool:
+        sg = str(
+            row.get("sector_group")
+            or classify_sector_group(str(row.get("ticker", "")), str(row.get("sector", "")))
+        )
+        return sg == "CORE"
+
+    def _passes_quality(row: dict) -> bool:
+        return (
+            float(row.get("ret60_pct", 0.0)) >= min_ret60
+            and float(row.get("high52w_ratio", 1.0)) >= min_52w
+            and float(row.get("rank_score", 0.0)) >= min_score
+        )
+
+    selected_indices: List[int] = []
+    used: set[int] = set()
+    core_sec_counts: Dict[str, int] = {}
+    core_total = 0
+
+    def _try_pick_top20(require_quality: bool, enforce_caps: bool) -> None:
+        nonlocal core_total
+        for idx, row in enumerate(rows):
+            if len(selected_indices) >= top_n:
+                break
+            if idx in used:
+                continue
+            if require_quality and not _passes_quality(row):
+                continue
+            is_c = _is_core(row)
+            skey = _sector_key(row)
+            if enforce_caps and is_c:
+                if core_total >= max_core_tot_20 or core_sec_counts.get(skey, 0) >= max_core_sec_20:
+                    continue
+            used.add(idx)
+            selected_indices.append(idx)
+            if is_c:
+                core_total += 1
+                core_sec_counts[skey] = core_sec_counts.get(skey, 0) + 1
+
+    # TOP 20 Pass 1: quality + CORE sector/total cap
+    _try_pick_top20(require_quality=True, enforce_caps=True)
+    # TOP 20 Pass 2: relax quality gate while maintaining CORE caps
+    if len(selected_indices) < top_n:
+        _try_pick_top20(require_quality=False, enforce_caps=True)
+    # TOP 20 Pass 3: fill remaining slots cleanly in rank_score order if breadth is narrow
+    if len(selected_indices) < top_n:
+        _try_pick_top20(require_quality=False, enforce_caps=False)
+
+    top20_indices = list(selected_indices)
+    top50_indices = list(top20_indices)
+
+    def _try_fill_top50(enforce_caps: bool) -> None:
+        for idx, row in enumerate(rows):
+            if len(top50_indices) >= sheet_n:
+                break
+            if idx in used:
+                continue
+            is_c = _is_core(row)
+            skey = _sector_key(row)
+            if enforce_caps and is_c and core_sec_counts.get(skey, 0) >= max_core_sec_50:
+                continue
+            used.add(idx)
+            top50_indices.append(idx)
+            if is_c:
+                core_sec_counts[skey] = core_sec_counts.get(skey, 0) + 1
+
+    _try_fill_top50(enforce_caps=True)
+    if len(top50_indices) < sheet_n:
+        _try_fill_top50(enforce_caps=False)
+
+    top20_df = ranked.iloc[top20_indices].reset_index(drop=True)
+    top50_df = ranked.iloc[top50_indices].reset_index(drop=True)
+    return top20_df, top50_df
 
 
 def run_screen(
@@ -435,23 +722,23 @@ def run_screen(
 
     out = pd.DataFrame(rows)
     if len(out):
-        out["_o"] = out["signal"].map({"BREAKOUT": 0, "WATCH": 1, "TREND_PULLBACK": 2})
-        out = out.sort_values(["_o", "ret60_pct"], ascending=[True, False]).drop(columns="_o").reset_index(drop=True)
+        out = out.sort_values(
+            ["rank_score", "ret60_pct", "vol_ratio"],
+            ascending=[False, False, False],
+        ).reset_index(drop=True)
 
     aligned_out = pd.DataFrame(aligned_rows)
     if len(aligned_out):
         aligned_out = aligned_out.sort_values(
-            ["aligned_days", "vol_ratio", "ret60_pct"],
-            ascending=[True, False, False],
+            ["rank_score", "aligned_days", "vol_ratio"],
+            ascending=[False, True, False],
         ).reset_index(drop=True)
 
     early_out = pd.DataFrame(early_rows)
     if len(early_out):
-        early_out["_o"] = early_out["signal"].map({"EARLY_1W": 0, "EARLY_1M": 1})
-        early_out = (
-            early_out.sort_values(["_o", "vol_ratio", "ret60_pct"], ascending=[True, False, False])
-            .drop(columns="_o")
-            .reset_index(drop=True)
-        )
+        early_out = early_out.sort_values(
+            ["rank_score", "vol_ratio", "ret60_pct"],
+            ascending=[False, False, False],
+        ).reset_index(drop=True)
 
     return out, aligned_out, early_out, price_map, reg, fx, fx_ok, ohlcv_cache, failed_all

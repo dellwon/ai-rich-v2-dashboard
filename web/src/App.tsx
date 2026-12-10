@@ -410,7 +410,14 @@ export default function App() {
     const list = base.filter((c) => {
       if (marketFilter !== "ALL" && c.market !== marketFilter) return false;
       if (signalFilter !== "ALL" && c.signal !== signalFilter) return false;
-      if (q && !c.ticker.toLowerCase().includes(q) && !c.name.toLowerCase().includes(q)) return false;
+      if (
+        q &&
+        !c.ticker.toLowerCase().includes(q) &&
+        !c.name.toLowerCase().includes(q) &&
+        !(c.sector ?? "").toLowerCase().includes(q)
+      ) {
+        return false;
+      }
       return true;
     });
 
@@ -427,6 +434,7 @@ export default function App() {
     const earlySrc = currentRun?.earlyBreakouts ?? [];
     return {
       breakout: src.filter((c) => c.signal === "BREAKOUT").length,
+      surge: src.filter((c) => c.signal === "MOMENTUM_SURGE").length,
       watch: src.filter((c) => c.signal === "WATCH").length,
       pullback: src.filter((c) => c.signal === "TREND_PULLBACK").length,
       aligned: alignedSrc.length,
@@ -448,6 +456,7 @@ export default function App() {
       name: pos.name,
       signal:
         pos.signal === "BREAKOUT" ||
+        pos.signal === "MOMENTUM_SURGE" ||
         pos.signal === "WATCH" ||
         pos.signal === "TREND_PULLBACK" ||
         pos.signal === "ALIGNED_10D" ||
@@ -842,11 +851,15 @@ export default function App() {
                 </div>
               </div>
               <div className="rounded-xl border border-[#22C55E]/30 bg-[#0E1223] p-3.5">
-                <div className="text-[11px] text-[#86EFAC]">BREAKOUT (돌파)</div>
+                <div className="text-[11px] text-[#86EFAC]">BREAKOUT · 급등돌파</div>
                 <div className="mt-1 text-xl font-bold font-mono-num text-[#4ADE80]">
-                  {signalCounts.breakout}
+                  {signalCounts.breakout + signalCounts.surge}
                 </div>
-                <div className="text-[10px] text-[#64748B]">거래량 1.2x+ 확정</div>
+                <div className="text-[10px] text-[#64748B] font-mono-num">
+                  {signalCounts.surge > 0
+                    ? `돌파 ${signalCounts.breakout} · 급등 ${signalCounts.surge}`
+                    : "거래량 1.2x+ 확정"}
+                </div>
               </div>
               <div className="rounded-xl border border-[#F59E0B]/30 bg-[#0E1223] p-3.5">
                 <div className="text-[11px] text-[#FDE68A]">WATCH (돌파 임박)</div>
@@ -1093,7 +1106,7 @@ export default function App() {
 
                 {(tab === "TOP20" || tab === "TOP50") && (
                   <div className="inline-flex rounded-lg border border-[#334155] bg-[#0E1223] p-1 text-xs">
-                    {(["ALL", "BREAKOUT", "WATCH", "TREND_PULLBACK"] as const).map((s) => (
+                    {(["ALL", "BREAKOUT", "MOMENTUM_SURGE", "WATCH", "TREND_PULLBACK"] as const).map((s) => (
                       <button
                         key={s}
                         type="button"
@@ -1104,7 +1117,13 @@ export default function App() {
                             : "text-[#94A3B8] hover:text-[#F8FAFC]"
                         }`}
                       >
-                        {s === "ALL" ? "전체신호" : s === "TREND_PULLBACK" ? "PULLBACK" : s}
+                        {s === "ALL"
+                          ? "전체신호"
+                          : s === "MOMENTUM_SURGE"
+                            ? "급등돌파"
+                            : s === "TREND_PULLBACK"
+                              ? "PULLBACK"
+                              : s}
                       </button>
                     ))}
                   </div>

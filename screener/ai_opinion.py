@@ -21,6 +21,7 @@ def quant_baseline_opinion(r: dict, news_headline: str = "") -> Tuple[str, str, 
     sig = r.get("signal", "WATCH")
     base = {
         "BREAKOUT": 78.0,
+        "MOMENTUM_SURGE": 77.0,
         "ALIGNED_10D": 76.0,
         "EARLY_1W": 74.0,
         "WATCH": 68.0,
@@ -30,6 +31,7 @@ def quant_baseline_opinion(r: dict, news_headline: str = "") -> Tuple[str, str, 
     vr = float(r.get("vol_ratio", 1.0))
     bx = float(r.get("box_range_pct", 10.0))
     ret = float(r.get("ret60_pct", 0.0))
+    tech_boost = min(3.0, max(0.0, float(r.get("tech_bonus", 0.0)) * 0.25))
     score = min(
         99.0,
         max(
@@ -37,7 +39,8 @@ def quant_baseline_opinion(r: dict, news_headline: str = "") -> Tuple[str, str, 
             base
             + min(10.0, max(0.0, (vr - 1.0) * 8.0))
             + min(6.0, max(0.0, (12.0 - bx) * 0.6))
-            + min(5.0, max(0.0, ret * 0.12)),
+            + min(5.0, max(0.0, ret * 0.12))
+            + tech_boost,
         ),
     )
     score_int = int(round(score))
@@ -52,6 +55,11 @@ def quant_baseline_opinion(r: dict, news_headline: str = "") -> Tuple[str, str, 
         msg = (
             f"정배열+박스권({bx:.1f}%) 상단 거래량({vr:.2f}배) 돌파 확정. "
             f"1차손절({r['stop_1']}) 준수 시 손익비 1:2 목표({r['target_2r']}) 유효."
+        )
+    elif sig == "MOMENTUM_SURGE":
+        msg = (
+            f"정배열 상태에서 거래량({vr:.2f}배) 동반 20일 신고가 급등 돌파(60일 {ret:+.1f}%). "
+            f"EMA10/20 1차손절({r['stop_1']}) 준수 시 손익비 1:2 목표({r['target_2r']}) 추세 추종 유효."
         )
     elif sig == "WATCH":
         msg = (
@@ -133,6 +141,9 @@ def quant_structured_opinion(r: dict, headlines: Optional[List[str]] = None) -> 
     if sig == "BREAKOUT":
         summary = f"정배열 박스권({bx:.1f}%) 상단 돌파 확정. 1차손절({stop1}) 기준 손익비 1:2 목표({target2r}) 추세 진입 구간."
         risk = f"돌파 직후 단기 되돌림 및 거래량 급감 시 가짜돌파 가능성 유의 (1차손절 {stop1} 이탈 경계)."
+    elif sig == "MOMENTUM_SURGE":
+        summary = f"정배열 강세 구간에서 거래량({vr:.2f}x)을 동반해 20일 고점을 급등 돌파한 모멘텀 주도주 (목표 {target2r})."
+        risk = f"단기 급등 이격 확대에 따른 차익실현 매물 경계 — EMA10/20 1차손절({stop1}) 이탈 시 즉시 축소."
     elif sig == "WATCH":
         summary = f"EMA50 지지 기반 박스 상단({r.get('entry', '-')}) 돌파 임박 구간(박스폭 {bx:.1f}%)."
         risk = "거래량 1.2배 미달 상태에서 선진입 시 박스 상단 저항 재차 하락 위험."
@@ -396,6 +407,16 @@ def _format_candidate_prompt_lines(df: pd.DataFrame) -> List[str]:
             hl_list = [str(r.get("news_headline", ""))] if r.get("news_headline") else []
         n_txt = f" | 최신뉴스: {' / '.join(str(h)[:70] for h in hl_list[:3])}" if hl_list else ""
         extra = ""
+        if r.get("sector"):
+            extra += f" | 섹터={r['sector']}"
+        if r.get("sector_group"):
+            extra += f" | 섹터군={r['sector_group']}"
+        if pd.notna(r.get("rank_score")):
+            extra += f" | 선정점수={float(r['rank_score']):.1f}"
+        if pd.notna(r.get("ret20_pct")):
+            extra += f" | 20일={float(r['ret20_pct']):+.1f}%"
+        if pd.notna(r.get("high52w_ratio")):
+            extra += f" | 52주대비={float(r['high52w_ratio']) * 100:.0f}%"
         if pd.notna(r.get("aligned_days")):
             extra += f" | 정배열일차={int(r['aligned_days'])}일"
         if pd.notna(r.get("days_above_ema50")):
@@ -555,11 +576,12 @@ def generate_ai_opinions(
     prompt = (
         "당신은 월스트리트 퀀트 & 추세추종 전문 AI 애널리스트입니다.\n"
         f"현재 시장 국면은 미국(SPY)={reg.get('US', 'CAUTION')}, 한국(KOSPI)={reg.get('KR', 'CAUTION')} 입니다.\n"
-        f"아래는 'EMA 10>20>50 정배열 + 눌림목 지지 + 박스권 돌파/임박' 알고리즘으로 추출된 추천 {len(df)}종목입니다:\n\n"
+        f"아래는 'EMA 10>20>50 정배열 + 변동성 적응형 박스 돌파(BREAKOUT) / 20일 신고가 급등돌파(MOMENTUM_SURGE) / 돌파임박(WATCH) / 눌림지지(TREND_PULLBACK)'와 "
+        f"테크·모멘텀 복합 선정점수(rank_score) 기준으로 추출된 추천 {len(df)}종목입니다:\n\n"
         + "\n".join(lines)
         + "\n\n작성 원칙:\n"
-        "1) 단순 수치 반복을 피하고, 뉴스 촉매/추세 완성도/손절선 대비 리스크-리워드를 해석하세요.\n"
-        "2) top3_picks에는 돌파 품질·박스 밀집도·거래량·손익비·뉴스 촉매 기준으로 실전 최우선 3종목과 선정 이유(1문장)를 정확히 3개 선별하세요.\n"
+        "1) 단순 수치 반복을 피하고, 섹터/성장성·뉴스 촉매·추세 완성도·손절선 대비 리스크-리워드를 해석하세요.\n"
+        "2) top3_picks에는 돌파 품질·모멘텀·거래량·섹터 주도력·뉴스 촉매 기준으로 실전 최우선 3종목과 선정 이유(1문장)를 정확히 3개 선별하세요.\n"
         "3) ai_grade는 반드시 '★★★ (최우선)', '★★☆ (관심)', '★☆☆ (눌림대기)' 중 하나를 사용하세요.\n"
         "4) 각 종목의 ai_summary(핵심 전략 1문장), ai_catalyst(뉴스·모멘텀 촉매), ai_risk(추격/이탈 경계점)를 한국어로 간결하게 작성하세요.\n"
         "5) briefing은 현재 미·한 시장 국면과 위 top3_picks 3종목의 핵심 추천 이유를 3~4문장으로 일관되게 요약하세요."

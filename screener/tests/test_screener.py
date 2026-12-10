@@ -10,6 +10,7 @@ from screener.ai_opinion import (
     generate_breakout_ai_opinions,
     generate_portfolio_ai_opinions,
     quant_baseline_opinion,
+    quant_structured_opinion,
 )
 from screener.config import DEFAULT_CONFIG
 from screener.deep_analysis import generate_deep_report, select_deep_analysis_targets
@@ -18,11 +19,18 @@ from screener.engine import (
     evaluate_aligned_breakout,
     evaluate_early_breakout,
     extract_price_snapshot,
+    select_top_buckets,
     serialize_chart,
 )
 from screener.market_data import detect_leverage, to_num
 from screener.publish_firestore import cleanup_old_runs, preserve_existing_ai_fields
 from screener.ticker_profiles import enrich_missing_profiles
+from screener.universe import (
+    build_universe,
+    classify_sector_group,
+    get_ticker_desc,
+    get_ticker_sector,
+)
 
 
 def _make_breakout_df(n: int = 120) -> pd.DataFrame:
@@ -776,7 +784,7 @@ def test_enrich_missing_profiles_uses_cache_and_only_calls_gemini_for_unknown(mo
         prompt_text = json["contents"][0]["parts"][0]["text"]
         called_prompts.append(prompt_text)
         body = (
-            '{"items": [{"ticker": "APP", "sector": "모바일애드테크", '
+            '{"items": [{"ticker": "ZZZTEST", "sector": "모바일애드테크", '
             '"desc": "AI 기반 모바일 앱 광고 매칭 및 수익화 플랫폼 선도 기업"}]}'
         )
         return _FakeGeminiResp(200, {"candidates": [{"content": {"parts": [{"text": body}]}}]})
@@ -794,18 +802,18 @@ def test_enrich_missing_profiles_uses_cache_and_only_calls_gemini_for_unknown(mo
     targets = [
         {"ticker": "CRWD", "name": "CrowdStrike", "market": "US", "sectorHint": "IT/반도체"},
         {"ticker": "NVDA", "name": "NVIDIA", "market": "US", "sectorHint": "AI반도체"},
-        {"ticker": "APP", "name": "AppLovin", "market": "US", "sectorHint": "IT/반도체"},
+        {"ticker": "ZZZTEST", "name": "TestGrowth", "market": "US", "sectorHint": "IT/반도체"},
     ]
     merged, added, err = enrich_missing_profiles(existing, targets, DEFAULT_CONFIG, use_gemini=True)
     assert err == ""
     assert added == 1
-    # Only APP should be sent to Gemini; CRWD is cached and NVDA is static
+    # Only ZZZTEST should be sent to Gemini; CRWD is cached and NVDA is static
     assert len(called_prompts) == 1
-    assert "APP" in called_prompts[0]
+    assert "ZZZTEST" in called_prompts[0]
     assert "CRWD" not in called_prompts[0]
     assert "NVDA" not in called_prompts[0]
-    assert merged["APP"]["source"] == "gemini"
-    assert merged["APP"]["sector"] == "모바일애드테크"
+    assert merged["ZZZTEST"]["source"] == "gemini"
+    assert merged["ZZZTEST"]["sector"] == "모바일애드테크"
     assert merged["NVDA"]["source"] == "static"
     assert merged["CRWD"]["source"] == "gemini"
 
@@ -849,3 +857,187 @@ def test_preserve_existing_ai_fields_for_screen_only():
     assert merged["top20"][0]["close"] == 150.0
     assert merged["top20"][0]["ai_source"] == "gemini"
     assert merged["top20"][0]["ai_summary"] == "gemini summary"
+
+
+def test_build_universe_always_includes_growth_and_kosdaq(monkeypatch):
+    def _fake_wiki(url, col_candidates, **kwargs):
+        if "S%26P_500" in url:
+            return [f"SP{i}" for i in range(110)]
+        return ["QQQ_MEMBER"]
+
+    monkeypatch.setattr("screener.universe._wiki_tickers", _fake_wiki)
+    us, kr = build_universe()
+
+    for t in ("RBLX", "TSM", "SNOW", "NET", "VRT"):
+        assert t in us
+        assert get_ticker_sector(t) != ""
+        assert get_ticker_desc(t) != ""
+
+    for t in ("196170.KQ", "058470.KQ", "042700.KS"):
+        assert t in kr
+        assert get_ticker_sector(t) != ""
+        assert get_ticker_desc(t) != ""
+
+
+def test_classify_sector_group_tiers():
+    for t in ("NVDA", "RBLX", "TSM", "058470.KQ"):
+        assert classify_sector_group(t) == "TECH_SEMI"
+    for t in ("196170.KQ", "LLY", "012450.KS"):
+        assert classify_sector_group(t) == "GROWTH"
+    for t in ("CAT", "JPM", "XOM"):
+        assert classify_sector_group(t) == "CORE"
+    # Traditional telco string '통신' must stay CORE unless AI/광통신 keyword present
+    assert classify_sector_group("VZ_FAKE", "통신") == "CORE"
+
+
+def test_evaluate_adaptive_box_momentum_surge_and_extension_cap():
+    n = 120
+    dates = pd.bdate_range("2026-01-02", periods=n)
+
+    # 1) High-beta tech stock with ~15% 10d box width (ATR-adaptive should accept, fixed 12% would reject)
+    base = np.linspace(80.0, 118.0, n - 16)
+    pb = np.array([115.0, 110.0, 108.0, 110.0, 112.0])
+    # 10-day box: low ~110, high ~128 -> ~14.1% box range; last bar breaks out above 128 on 1.8x volume
+    box = np.array([114.0, 126.0, 113.0, 125.0, 114.5, 126.5, 115.0, 127.0, 116.0, 126.0])
+    brk = np.array([130.0])
+    c1 = np.concatenate([base, pb, box, brk])
+    h1 = c1 * 1.022
+    l1 = c1 * 0.978
+    # Keep high/low envelope around box ~15% while maintaining high ATR
+    o1 = c1 * 0.992
+    v1 = np.full(n, 2_000_000.0)
+    v1[-1] = 3_600_000.0
+    df_wide_box = pd.DataFrame({"Open": o1, "High": h1, "Low": l1, "Close": c1, "Volume": v1}, index=dates)
+    res_wide = evaluate("RBLX", df_wide_box, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    assert res_wide is not None
+    assert res_wide["box_range_pct"] > 12.0
+    assert res_wide["sector_group"] == "TECH_SEMI"
+    assert res_wide["tech_bonus"] == DEFAULT_CONFIG["tech_weight_bonus"]
+
+    # 2) Steady momentum stair-step without deep pullback -> strong 20d high volume surge => MOMENTUM_SURGE
+    surge_base = np.linspace(80.0, 120.0, n - 20)
+    stair = np.linspace(120.5, 134.0, 19)
+    surge_day = np.array([141.0])
+    c2 = np.concatenate([surge_base, stair, surge_day])
+    h2 = c2 * 1.01
+    l2 = c2 * 0.99
+    o2 = c2 * 0.99
+    v2 = np.full(n, 2_000_000.0)
+    v2[-1] = 3_600_000.0
+    df_surge = pd.DataFrame({"Open": o2, "High": h2, "Low": l2, "Close": c2, "Volume": v2}, index=dates)
+    res_surge = evaluate("TSM", df_surge, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    assert res_surge is not None
+    assert res_surge["signal"] == "MOMENTUM_SURGE"
+    assert res_surge["ret20_pct"] >= 8.0
+    assert res_surge["high52w_ratio"] >= 0.85
+
+    # 3) >24% parabolic overextension above EMA20 must still be rejected
+    c3 = np.concatenate([np.linspace(100.0, 110.0, n - 1), np.array([150.0])])
+    df_ext = pd.DataFrame(
+        {"Open": c3 * 0.99, "High": c3 * 1.01, "Low": c3 * 0.99, "Close": c3, "Volume": np.full(n, 3_000_000.0)},
+        index=dates,
+    )
+    assert evaluate("NVDA", df_ext, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+
+
+def test_select_top_buckets_tech_bonus_quality_and_core_caps():
+    rows = []
+    # 12 CORE industrials across "산업재" and "건설" with high score
+    for i in range(6):
+        rows.append(
+            {
+                "ticker": f"IND_A_{i}",
+                "sector": "산업재",
+                "sector_group": "CORE",
+                "signal": "BREAKOUT",
+                "ret60_pct": 18.0 - i * 0.2,
+                "high52w_ratio": 0.96,
+                "vol_ratio": 1.6,
+                "rank_score": 82.0 - i,
+            }
+        )
+    for i in range(6):
+        rows.append(
+            {
+                "ticker": f"IND_B_{i}",
+                "sector": "건설/기계",
+                "sector_group": "CORE",
+                "signal": "BREAKOUT",
+                "ret60_pct": 17.0 - i * 0.2,
+                "high52w_ratio": 0.95,
+                "vol_ratio": 1.5,
+                "rank_score": 80.0 - i,
+            }
+        )
+    # 15 TECH_SEMI stocks meeting quality gates
+    for i in range(15):
+        rows.append(
+            {
+                "ticker": f"TECH_{i}",
+                "sector": "AI반도체",
+                "sector_group": "TECH_SEMI",
+                "signal": "MOMENTUM_SURGE",
+                "ret60_pct": 22.0,
+                "high52w_ratio": 0.97,
+                "vol_ratio": 1.9,
+                "rank_score": 79.0 - i * 0.5,
+            }
+        )
+    # Weak ret60 negative tech stock (should fail Pass 1 quality gate for TOP 20 when others qualify)
+    rows.append(
+        {
+            "ticker": "WEAK_TECH",
+            "sector": "AI반도체",
+            "sector_group": "TECH_SEMI",
+            "signal": "WATCH",
+            "ret60_pct": -5.0,
+            "high52w_ratio": 0.72,
+            "vol_ratio": 1.2,
+            "rank_score": 85.0,
+        }
+    )
+
+    df = pd.DataFrame(rows)
+    top20, top50 = select_top_buckets(df, DEFAULT_CONFIG)
+
+    assert len(top20) == 20
+    assert len(top50) == len(rows)
+    # TOP 20 must be exact prefix of TOP 50
+    assert list(top20["ticker"]) == list(top50["ticker"][:20])
+    # Quality gate excludes negative-60d / deep-off-52w-high WEAK_TECH from TOP 20
+    assert "WEAK_TECH" not in set(top20["ticker"])
+    # CORE caps in TOP 20: total <= 8 and max 3 per sector
+    top20_core = top20[top20["sector_group"] == "CORE"]
+    assert len(top20_core) <= DEFAULT_CONFIG["top20_max_core_total"]
+    assert (top20_core["sector"].value_counts() <= DEFAULT_CONFIG["top20_max_core_per_sector"]).all()
+
+    # Equal-stat TECH_SEMI vs CORE: tech_bonus lifts TECH_SEMI above CORE
+    eq_df = pd.DataFrame(
+        [
+            {"ticker": "CAT_EQ", "sector": "산업재", "sector_group": "CORE", "ret60_pct": 15.0, "high52w_ratio": 0.92, "vol_ratio": 1.5, "rank_score": 60.0},
+            {"ticker": "RBLX_EQ", "sector": "메타버스/게임플랫폼", "sector_group": "TECH_SEMI", "ret60_pct": 15.0, "high52w_ratio": 0.92, "vol_ratio": 1.5, "rank_score": 72.0},
+        ]
+    )
+    eq_20, _ = select_top_buckets(eq_df, DEFAULT_CONFIG)
+    assert list(eq_20["ticker"]) == ["RBLX_EQ", "CAT_EQ"]
+
+
+def test_quant_opinion_supports_momentum_surge():
+    row = {
+        "signal": "MOMENTUM_SURGE",
+        "vol_ratio": 2.3,
+        "box_range_pct": 14.0,
+        "ret60_pct": 32.0,
+        "tech_bonus": 12.0,
+        "stop_1": 135.0,
+        "target_2r": 153.0,
+        "entry": 141.0,
+    }
+    grade, op, score = quant_baseline_opinion(row, news_headline="TSMC Q4 AI chip demand surges")
+    assert "★★★" in grade
+    assert score >= 80
+    assert "20일 신고가" in op
+
+    structured = quant_structured_opinion(row, ["TSMC Q4 AI chip demand surges"])
+    assert "20일 고점" in structured["ai_summary"]
+    assert "EMA10/20" in structured["ai_risk"]

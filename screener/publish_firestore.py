@@ -15,7 +15,7 @@ from .ai_opinion import (
     select_quant_top3_picks,
 )
 from .config import DEFAULT_CONFIG
-from .engine import run_screen, serialize_chart
+from .engine import run_screen, select_top_buckets, serialize_chart
 from .universe import build_universe
 
 
@@ -94,15 +94,19 @@ def _build_payload(
     screen_df, aligned_df, early_df, price_map, reg, fx, fx_ok, ohlcv_cache, failed_all = run_screen(
         us_u, kr_u, cfg, extra_tickers=custom_tickers
     )
-    sheet_n = int(cfg.get("sheet_top_n", 50))
-    top_n = int(cfg.get("top_n", 20))
     aligned_n = int(cfg.get("aligned_top_n", 30))
     early_n = int(cfg.get("early_top_n", 25))
 
-    top50_df = screen_df.head(sheet_n).copy() if len(screen_df) else screen_df.copy()
-    top20_df = screen_df.head(top_n).copy() if len(screen_df) else screen_df.copy()
+    top20_df, top50_df = select_top_buckets(screen_df, cfg)
     aligned_top_df = aligned_df.head(aligned_n).copy() if len(aligned_df) else aligned_df.copy()
     early_top_df = early_df.head(early_n).copy() if len(early_df) else early_df.copy()
+
+    sg_series = top20_df["sector_group"] if (len(top20_df) and "sector_group" in top20_df.columns) else []
+    selection_stats = {
+        "top20Tech": int(sum(1 for sg in sg_series if sg == "TECH_SEMI")),
+        "top20Growth": int(sum(1 for sg in sg_series if sg == "GROWTH")),
+        "top20Core": int(sum(1 for sg in sg_series if sg == "CORE")),
+    }
 
     top20_ai, ai_source, ai_briefing, ai_fallback_reason = generate_ai_opinions(
         top20_df, reg, cfg, fetch_news=fetch_news, use_gemini=use_gemini
@@ -182,6 +186,8 @@ def _build_payload(
         "earlyCount": int(len(early_df)),
         "failedCount": int(len(failed_all)),
         "elapsedSec": elapsed,
+        "algoVersion": "v2.2-tech-momentum",
+        "selectionStats": selection_stats,
         "aiSource": ai_source,
         "aiBriefing": ai_briefing,
         "aiTop3": ai_top3,

@@ -29,6 +29,14 @@ function SignalBadge({ signal, alignedDays }: { signal: SignalType; alignedDays?
       </span>
     );
   }
+  if (signal === "MOMENTUM_SURGE") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-[#F97316]/45 bg-[#F97316]/15 px-2 py-0.5 text-[11px] font-semibold text-[#FB923C] whitespace-nowrap">
+        <Zap className="h-3 w-3" aria-hidden="true" />
+        급등돌파
+      </span>
+    );
+  }
   if (signal === "WATCH") {
     return (
       <span className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B]/40 bg-[#F59E0B]/15 px-2 py-0.5 text-[11px] font-semibold text-[#FBBF24] whitespace-nowrap">
@@ -207,6 +215,22 @@ export function ScreenerTable({
                           {deepReportTickers?.has(normalizeTicker(c.ticker)) && (
                             <span className="rounded border border-[#38BDF8]/45 bg-[#38BDF8]/15 px-1.5 py-0.2 text-[9px] font-semibold text-[#7DD3FC]">
                               심층
+                            </span>
+                          )}
+                          {c.sector_group === "TECH_SEMI" && (
+                            <span
+                              className="rounded border border-[#6366F1]/45 bg-[#6366F1]/15 px-1 py-0.2 text-[9px] font-semibold text-[#A5B4FC]"
+                              title="테크·반도체 가중치 적용"
+                            >
+                              TECH
+                            </span>
+                          )}
+                          {c.sector_group === "GROWTH" && (
+                            <span
+                              className="rounded border border-[#10B981]/40 bg-[#10B981]/15 px-1 py-0.2 text-[9px] font-semibold text-[#6EE7B7]"
+                              title="고성장 테마 가중치 적용"
+                            >
+                              성장
                             </span>
                           )}
                         </div>

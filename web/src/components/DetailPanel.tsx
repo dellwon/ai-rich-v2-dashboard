@@ -14,6 +14,7 @@ import {
   Star,
   Target,
   TrendingUp,
+  Zap,
 } from "lucide-react";
 import type {
   Candidate,
@@ -136,6 +137,20 @@ export function DetailPanel({
               신호: <strong className="text-[#F8FAFC]">{candidate.signal}</strong> · 박스폭{" "}
               {candidate.box_range_pct.toFixed(1)}% · 거래량비 {candidate.vol_ratio.toFixed(2)}x · 60일{" "}
               {candidate.ret60_pct >= 0 ? `+${candidate.ret60_pct.toFixed(1)}%` : `${candidate.ret60_pct.toFixed(1)}%`}
+              {typeof candidate.ret20_pct === "number" && (
+                <> · 20일 {candidate.ret20_pct >= 0 ? `+${candidate.ret20_pct.toFixed(1)}%` : `${candidate.ret20_pct.toFixed(1)}%`}</>
+              )}
+              {typeof candidate.high52w_ratio === "number" && candidate.high52w_ratio > 0 && (
+                <> · 52주 {(candidate.high52w_ratio * 100).toFixed(0)}%</>
+              )}
+              {typeof candidate.rank_score === "number" && (
+                <>
+                  {" "}· 선정점수 {candidate.rank_score.toFixed(1)}
+                  {typeof candidate.tech_bonus === "number" && candidate.tech_bonus > 0
+                    ? ` (+테크${candidate.tech_bonus.toFixed(0)})`
+                    : ""}
+                </>
+              )}
               {typeof candidate.aligned_days === "number" && (
                 <> · 정배열 {candidate.aligned_days}일차</>
               )}
@@ -202,6 +217,17 @@ export function DetailPanel({
             )}
           </div>
         </div>
+
+        {candidate.signal === "MOMENTUM_SURGE" && (
+          <div className="rounded-lg border border-[#F97316]/40 bg-[#F97316]/10 px-3 py-2.5 flex items-start gap-2.5 text-[11px] text-[#FED7AA]">
+            <Zap className="h-4 w-4 text-[#FB923C] shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <strong className="text-[#FDBA74]">20일 신고가 거래량 급등 돌파 (모멘텀 주도주):</strong>{" "}
+              <strong className="font-mono-num">EMA 10 &gt; 20 &gt; 50</strong> 정배열 상태에서 52주 고점 부근의 20일 고점을 거래량과 함께 돌파한 강세 종목입니다. 변동성을 감안해{" "}
+              <strong className="font-mono-num">EMA10/20</strong> 기준 1차 손절을 엄수하세요.
+            </div>
+          </div>
+        )}
 
         {candidate.signal === "ALIGNED_10D" && (
           <div className="rounded-lg border border-[#06B6D4]/40 bg-[#06B6D4]/10 px-3 py-2.5 flex items-start gap-2.5 text-[11px] text-[#CFFAFE]">

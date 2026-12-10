@@ -128,4 +128,15 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     for n in (10, 20, 50):
         d[f"EMA{n}"] = d["Close"].ewm(span=n, adjust=False).mean()
     d["VolAvg20"] = d["Volume"].rolling(20).mean()
+    prev_close = d["Close"].shift(1)
+    tr = pd.concat(
+        [
+            (d["High"] - d["Low"]).abs(),
+            (d["High"] - prev_close).abs(),
+            (d["Low"] - prev_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    d["ATR14"] = tr.rolling(14, min_periods=5).mean()
+    d["ATRP14"] = (d["ATR14"] / d["Close"]).replace([math.inf, -math.inf], 0.0).fillna(0.0)
     return d

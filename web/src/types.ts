@@ -2,6 +2,7 @@ export type MarketCode = "US" | "KR";
 export type MarketRegime = "RISK_ON" | "CAUTION" | "RISK_OFF";
 export type SignalType =
   | "BREAKOUT"
+  | "MOMENTUM_SURGE"
   | "WATCH"
   | "TREND_PULLBACK"
   | "ALIGNED_10D"
@@ -24,7 +25,13 @@ export interface Candidate {
   rec_qty: number;
   vol_ratio: number;
   ret60_pct: number;
+  ret20_pct?: number;
+  atrp14_pct?: number;
+  high52w_ratio?: number;
   box_range_pct: number;
+  sector_group?: string;
+  tech_bonus?: number;
+  rank_score?: number;
   aligned_days?: number;
   days_above_ema50?: number;
   ema20_50_gap_pct?: number;
@@ -101,6 +108,12 @@ export interface ScreenerRun {
   earlyCount?: number;
   failedCount: number;
   elapsedSec: number;
+  algoVersion?: string;
+  selectionStats?: {
+    top20Tech: number;
+    top20Growth: number;
+    top20Core: number;
+  };
   aiSource: string;
   aiBriefing: string;
   aiTop3?: AiTopPick[];
