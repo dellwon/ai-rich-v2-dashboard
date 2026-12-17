@@ -32,6 +32,9 @@ from screener.universe import (
     get_ticker_sector,
 )
 
+# Neutral sizing baseline for tests (never a real account size).
+TEST_EQUITY = 100_000_000
+
 
 def _make_breakout_df(n: int = 120) -> pd.DataFrame:
     dates = pd.bdate_range("2026-01-02", periods=n)
@@ -64,12 +67,12 @@ def test_to_num_and_leverage():
 
 def test_evaluate_excludes_leverage():
     df = _make_breakout_df()
-    assert evaluate("TQQQ", df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+    assert evaluate("TQQQ", df, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0) is None
 
 
 def test_evaluate_breakout_and_position_sizing():
     df = _make_breakout_df()
-    res = evaluate("NVDA", df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    res = evaluate("NVDA", df, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0)
     assert res is not None
     assert res["signal"] == "BREAKOUT"
     assert res["entry"] > res["stop_1"] >= res["stop_2"]
@@ -143,29 +146,29 @@ def _make_early_1m_df(n: int = 120) -> pd.DataFrame:
 def test_early_1w_breakout_and_half_risk_sizing():
     df = _make_early_1w_df()
     # Should not be picked by conservative core funnel, but picked as EARLY_1W
-    assert evaluate("PLTR", df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
-    res_half = evaluate_early_breakout("PLTR", df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    assert evaluate("PLTR", df, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0) is None
+    res_half = evaluate_early_breakout("PLTR", df, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0)
     assert res_half is not None
     assert res_half["signal"] == "EARLY_1W"
     assert res_half["days_above_ema50"] >= 1
     assert res_half["rec_qty"] > 0
 
     cfg_full = {**DEFAULT_CONFIG, "early_risk_mult": 1.0}
-    res_full = evaluate_early_breakout("PLTR", df, "US", cfg_full, 1400.0, 264_000_000, 1.0)
+    res_full = evaluate_early_breakout("PLTR", df, "US", cfg_full, 1400.0, TEST_EQUITY, 1.0)
     assert res_full is not None
     assert res_half["rec_qty"] <= res_full["rec_qty"] // 2 + 1
 
 
 def test_early_1m_alignment_and_non_duplication():
     df_1m = _make_early_1m_df()
-    res = evaluate_early_breakout("AMD", df_1m, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    res = evaluate_early_breakout("AMD", df_1m, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0)
     assert res is not None
     assert res["signal"] == "EARLY_1M"
 
     # Core BREAKOUT stock must be excluded from early breakout when exclude_core=True
     core_df = _make_breakout_df()
-    assert evaluate("NVDA", core_df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is not None
-    assert evaluate_early_breakout("NVDA", core_df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+    assert evaluate("NVDA", core_df, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0) is not None
+    assert evaluate_early_breakout("NVDA", core_df, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0) is None
 
 
 def test_price_snapshot_and_early_ai_opinion():
@@ -174,7 +177,7 @@ def test_price_snapshot_and_early_ai_opinion():
     assert snap is not None
     assert set(snap.keys()) == {"close", "ema10", "ema20", "ema50"}
 
-    res = evaluate_early_breakout("PLTR", df, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    res = evaluate_early_breakout("PLTR", df, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0)
     assert res is not None
     early_df = annotate_quant_opinions(pd.DataFrame([res]), fetch_news=False)
     assert len(early_df) == 1
@@ -270,7 +273,7 @@ def test_cleanup_old_runs_dual_retention():
 def test_aligned_10d_breakout():
     # 1) _make_early_1m_df recovers from a 3-month downtrend (no prior alignment) and completes 3-EMA alignment within 10 bars
     df_recent = _make_early_1m_df(120)
-    res = evaluate_aligned_breakout("MTD", df_recent, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    res = evaluate_aligned_breakout("MTD", df_recent, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0)
     assert res is not None
     assert res["signal"] == "ALIGNED_10D"
     assert 1 <= res["aligned_days"] <= 10
@@ -278,7 +281,7 @@ def test_aligned_10d_breakout():
 
     # 2) Long-established uptrend (>10 trading days already aligned) must be excluded
     df_old_trend = _make_breakout_df(120)
-    assert evaluate_aligned_breakout("NVDA", df_old_trend, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+    assert evaluate_aligned_breakout("NVDA", df_old_trend, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0) is None
 
     # 3) Pullback & re-alignment after prior alignment within the past 3 months must be excluded
     n = 140
@@ -291,7 +294,7 @@ def test_aligned_10d_breakout():
         {"Open": c_re * 0.997, "High": c_re * 1.008, "Low": c_re * 0.992, "Close": c_re, "Volume": np.full(n, 2_000_000.0)},
         index=dates_re,
     )
-    assert evaluate_aligned_breakout("AAPL", df_realign, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+    assert evaluate_aligned_breakout("AAPL", df_realign, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0) is None
 
     # 4) Flat sideways base without a prior downtrend must be excluded
     dates_flat = pd.bdate_range("2026-01-02", periods=120)
@@ -302,7 +305,7 @@ def test_aligned_10d_breakout():
         {"Open": c_flat * 0.998, "High": c_flat * 1.005, "Low": c_flat * 0.995, "Close": c_flat, "Volume": np.full(120, 2_000_000.0)},
         index=dates_flat,
     )
-    assert evaluate_aligned_breakout("IBM", df_flat, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+    assert evaluate_aligned_breakout("IBM", df_flat, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0) is None
 
 
 def _sample_candidates_df() -> pd.DataFrame:
@@ -908,7 +911,7 @@ def test_evaluate_adaptive_box_momentum_surge_and_extension_cap():
     v1 = np.full(n, 2_000_000.0)
     v1[-1] = 3_600_000.0
     df_wide_box = pd.DataFrame({"Open": o1, "High": h1, "Low": l1, "Close": c1, "Volume": v1}, index=dates)
-    res_wide = evaluate("RBLX", df_wide_box, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    res_wide = evaluate("RBLX", df_wide_box, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0)
     assert res_wide is not None
     assert res_wide["box_range_pct"] > 12.0
     assert res_wide["sector_group"] == "TECH_SEMI"
@@ -925,7 +928,7 @@ def test_evaluate_adaptive_box_momentum_surge_and_extension_cap():
     v2 = np.full(n, 2_000_000.0)
     v2[-1] = 3_600_000.0
     df_surge = pd.DataFrame({"Open": o2, "High": h2, "Low": l2, "Close": c2, "Volume": v2}, index=dates)
-    res_surge = evaluate("TSM", df_surge, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0)
+    res_surge = evaluate("TSM", df_surge, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0)
     assert res_surge is not None
     assert res_surge["signal"] == "MOMENTUM_SURGE"
     assert res_surge["ret20_pct"] >= 8.0
@@ -937,7 +940,7 @@ def test_evaluate_adaptive_box_momentum_surge_and_extension_cap():
         {"Open": c3 * 0.99, "High": c3 * 1.01, "Low": c3 * 0.99, "Close": c3, "Volume": np.full(n, 3_000_000.0)},
         index=dates,
     )
-    assert evaluate("NVDA", df_ext, "US", DEFAULT_CONFIG, 1400.0, 264_000_000, 1.0) is None
+    assert evaluate("NVDA", df_ext, "US", DEFAULT_CONFIG, 1400.0, TEST_EQUITY, 1.0) is None
 
 
 def test_select_top_buckets_tech_bonus_quality_and_core_caps():
@@ -1041,3 +1044,188 @@ def test_quant_opinion_supports_momentum_surge():
     structured = quant_structured_opinion(row, ["TSMC Q4 AI chip demand surges"])
     assert "20일 고점" in structured["ai_summary"]
     assert "EMA10/20" in structured["ai_risk"]
+
+
+# ---------------------------------------------------------------------------
+# scanDate anchoring (cron delay) / deep-analysis budget / equity default
+# ---------------------------------------------------------------------------
+
+
+def _bar_frame(last_date: str) -> pd.DataFrame:
+    idx = pd.DatetimeIndex([pd.Timestamp(last_date)])
+    return pd.DataFrame({"Open": [1.0], "High": [1.0], "Low": [1.0], "Close": [1.0], "Volume": [1.0]}, index=idx)
+
+
+def _kst(y, m, d, hh=0, mm=0):
+    import datetime as dt
+
+    return dt.datetime(y, m, d, hh, mm, tzinfo=dt.timezone(dt.timedelta(hours=9)))
+
+
+def test_resolve_scan_date_uses_latest_session_not_wall_clock():
+    from screener.market_data import resolve_scan_date
+
+    # Normal 07:30 KST run after the US close: US bars end Monday 12-15
+    cache = {"NVDA": _bar_frame("2026-12-15"), "005930.KS": _bar_frame("2026-12-16")}
+    assert resolve_scan_date(cache, _kst(2026, 12, 17, 7, 30)) == "2026-12-15"
+
+
+def test_resolve_scan_date_does_not_drift_on_delayed_cron():
+    from screener.market_data import resolve_scan_date
+
+    # Same session (US 12-11 close) scanned 5 days late must keep the session date.
+    cache = {"NVDA": _bar_frame("2026-12-11"), "SPY": _bar_frame("2026-12-11"), "005930.KS": _bar_frame("2026-12-16")}
+    assert resolve_scan_date(cache, _kst(2026, 12, 16, 9, 55)) == "2026-12-11"
+    # An 18h late cron run re-scans the same session and overwrites the same document.
+    assert resolve_scan_date(cache, _kst(2026, 12, 12, 1, 0)) == "2026-12-11"
+
+
+def test_resolve_scan_date_prefers_us_then_kr_then_wall_clock():
+    from screener.market_data import resolve_scan_date
+
+    kst_now = _kst(2026, 12, 17, 7, 30)
+    assert resolve_scan_date({"005930.KS": _bar_frame("2026-12-16")}, kst_now) == "2026-12-16"
+    assert resolve_scan_date({}, kst_now) == "2026-12-17"
+    # Future-dated bars are ignored so a data glitch cannot move the date forward.
+    assert resolve_scan_date({"NVDA": _bar_frame("2026-12-20")}, kst_now) == "2026-12-17"
+
+
+def test_deep_analysis_budget_defaults_are_set():
+    assert DEFAULT_CONFIG["deep_timeout_sec"] == 40
+    assert DEFAULT_CONFIG["deep_max_retries"] == 1
+    assert DEFAULT_CONFIG["deep_deadline_sec"] == 420
+
+
+def test_generate_deep_report_applies_deep_budget_overrides(monkeypatch):
+    captured: dict = {}
+
+    def _fake_call(prompt, schema, cfg, thinking_level=None):
+        captured.update(cfg)
+        captured["thinking_level"] = thinking_level
+        return None, "", "stub"
+
+    monkeypatch.setattr("screener.deep_analysis._call_gemini_json", _fake_call)
+    context = {
+        "ticker": "NVDA",
+        "name": "NVIDIA",
+        "market": "US",
+        "scanDate": "2026-12-15",
+        "triggerSource": "top_pick",
+        "candidate": {"ticker": "NVDA", "signal": "BREAKOUT", "close": 147.5},
+        "priceSnap": {"close": 147.5},
+        "fundamentals": {},
+        "headlines": [],
+    }
+    rep = generate_deep_report(context, DEFAULT_CONFIG)
+    assert captured["gemini_timeout_sec"] == 40
+    assert captured["gemini_max_retries"] == 1
+    assert captured["gemini_model"] == "gemini-4-hydrogen"
+    assert "Quant-Rule" in rep["aiSource"]
+
+
+def test_default_total_equity_is_generic_and_env_overridable(monkeypatch):
+    import importlib
+
+    import screener.config as config_mod
+
+    assert config_mod.DEFAULT_TOTAL_EQUITY_KRW == 100_000_000
+    assert DEFAULT_CONFIG["total_equity_krw"] == 100_000_000
+
+    monkeypatch.setenv("TOTAL_EQUITY_KRW", "250_000_000")
+    reloaded = importlib.reload(config_mod)
+    try:
+        assert reloaded.DEFAULT_CONFIG["total_equity_krw"] == 250_000_000
+    finally:
+        monkeypatch.delenv("TOTAL_EQUITY_KRW", raising=False)
+        importlib.reload(config_mod)
+
+
+class _FakeCollection:
+    def __init__(self):
+        self.docs = {}
+
+    def document(self, doc_id):
+        if doc_id not in self.docs:
+            self.docs[doc_id] = _FakeDoc(doc_id)
+        return self.docs[doc_id]
+
+    def list_documents(self):
+        return [self.document(d) for d in list(self.docs)]
+
+
+class _FakeDoc:
+    def __init__(self, doc_id):
+        self.id = doc_id
+        self.store = {}
+        self.subs = {}
+
+    def set(self, data, merge=False):
+        if merge:
+            self.store.update(data)
+        else:
+            self.store = dict(data)
+
+    def collection(self, name):
+        return self.subs.setdefault(name, _FakeCollection())
+
+
+class _FakeDB:
+    def __init__(self):
+        self.colls = {}
+
+    def collection(self, name):
+        return self.colls.setdefault(name, _FakeCollection())
+
+
+def test_save_deep_report_persists_each_ticker_immediately():
+    from screener.deep_analysis import _save_deep_report
+
+    db = _FakeDB()
+    run_ref = db.collection("screener_runs").document("2026-12-15")
+    saved: set = set()
+
+    assert _save_deep_report(run_ref, "NVDA", {"verdict": "GO"}, saved) is True
+    assert _save_deep_report(run_ref, "AMD", {"verdict": "WAIT"}, saved) is True
+
+    reports = run_ref.subs["deep_reports"].docs
+    assert reports["NVDA"].store["verdict"] == "GO"
+    assert reports["AMD"].store["verdict"] == "WAIT"
+    assert run_ref.store["deepReportTickers"] == ["AMD", "NVDA"]
+    assert saved == {"NVDA", "AMD"}
+
+
+def test_deep_batch_stops_at_deadline_and_keeps_finished_reports(monkeypatch):
+    import screener.deep_analysis as deep
+
+    db = _FakeDB()
+    monkeypatch.setattr(deep, "_init_firestore_db", lambda: db)
+    monkeypatch.setattr(
+        deep,
+        "_load_target_run_doc",
+        lambda db_, scan_date="": {"scanDate": "2026-12-15", "usRegime": "RISK_ON", "krRegime": "CAUTION"},
+    )
+    monkeypatch.setattr(deep, "_fetch_portfolio_positions", lambda enabled=True: [])
+    monkeypatch.setattr(deep, "_fetch_watchlist_items", lambda db_: [])
+    monkeypatch.setattr(
+        deep,
+        "select_deep_analysis_targets",
+        lambda run_doc, watchlist, max_daily=10, top_n=3: [
+            {"ticker": "NVDA", "triggerSource": "top_pick", "candidate": None},
+            {"ticker": "AMD", "triggerSource": "top_pick", "candidate": None},
+        ],
+    )
+    monkeypatch.setattr(deep, "_build_context_for_ticker", lambda t, *a, **k: {"ticker": t})
+    monkeypatch.setattr(
+        deep, "generate_deep_report", lambda ctx, cfg: {"ticker": ctx["ticker"], "verdict": "GO", "confidence": 80, "aiSource": "stub"}
+    )
+
+    ticks = iter([0.0, 0.0, 500.0, 500.0])
+    monkeypatch.setattr(deep.time, "monotonic", lambda: next(ticks, 500.0))
+    monkeypatch.setattr("sys.argv", ["deep_analysis", "--batch"])
+
+    deep.main()
+
+    run_ref = db.collection("screener_runs").document("2026-12-15")
+    reports = run_ref.subs["deep_reports"].docs
+    assert list(reports) == ["NVDA"]  # AMD never started: deadline hit
+    assert run_ref.store["deepReportTickers"] == ["NVDA"]

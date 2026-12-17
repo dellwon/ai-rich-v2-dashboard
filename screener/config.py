@@ -1,6 +1,25 @@
 """Configuration defaults for RichSheet v2 Screener (ARCH-PORT-001)."""
 from __future__ import annotations
 
+import os
+
+# Generic, non-personal equity baseline. Real account size is supplied through the
+# TOTAL_EQUITY_KRW environment variable (GitHub Actions secret) and never committed.
+DEFAULT_TOTAL_EQUITY_KRW = 100_000_000
+
+
+def _env_number(name: str, default: float | int) -> float | int:
+    """Read a numeric environment override, falling back to the generic default."""
+    raw = os.environ.get(name, "").strip().replace(",", "").replace("_", "")
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+    except ValueError:
+        return default
+    return int(val) if val.is_integer() else val
+
+
 DEFAULT_CONFIG: dict = {
     "sheet_top_n": 50,
     "top_n": 20,
@@ -17,7 +36,10 @@ DEFAULT_CONFIG: dict = {
     "deep_top_n": 3,
     "deep_max_daily": 10,
     "deep_news_limit": 5,
-    "total_equity_krw": 264_000_000,
+    "deep_timeout_sec": 40,
+    "deep_max_retries": 1,
+    "deep_deadline_sec": 420,
+    "total_equity_krw": _env_number("TOTAL_EQUITY_KRW", DEFAULT_TOTAL_EQUITY_KRW),
     "risk_pct": 0.01,
     "max_pos_pct": 0.10,
     "min_dollar_vol": {"US": 20_000_000, "KR": 10_000_000_000},

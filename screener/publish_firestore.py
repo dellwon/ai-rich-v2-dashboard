@@ -16,6 +16,7 @@ from .ai_opinion import (
 )
 from .config import DEFAULT_CONFIG
 from .engine import run_screen, select_top_buckets, serialize_chart
+from .market_data import resolve_scan_date
 from .universe import build_universe
 
 
@@ -165,7 +166,9 @@ def _build_payload(
 
     kst = dt.timezone(dt.timedelta(hours=9))
     now_kst = dt.datetime.now(kst)
-    scan_date = now_kst.strftime("%Y-%m-%d")
+    # Anchor scanDate to the latest session actually covered by the fetched data, so a
+    # delayed cron run cannot push the date forward (see resolve_scan_date).
+    scan_date = resolve_scan_date(ohlcv_cache, now_kst)
     elapsed = round(time.time() - t0, 1)
 
     fac = {m: cfg["regime_factor"][r] for m, r in reg.items()}

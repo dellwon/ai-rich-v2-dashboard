@@ -55,7 +55,7 @@ import { PortfolioModal } from "./components/PortfolioModal";
 type ActiveTab = "TOP20" | "TOP50" | "ALIGNED" | "EARLY" | "PORTFOLIO";
 
 const DEFAULT_SETTINGS: UserSettings = {
-  totalEquityKrw: 264_000_000,
+  totalEquityKrw: 100_000_000,
   riskPct: 0.01,
   maxPosPct: 0.1,
   theme: "dark",

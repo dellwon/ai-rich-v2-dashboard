@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import math
 import os
+import time
 from typing import Any, Dict, List, Optional
 
 import yfinance as yf
@@ -424,6 +425,7 @@ def generate_deep_report(context: Dict[str, Any], cfg: dict) -> Dict[str, Any]:
             "deep_gemini_fallback_models", ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
         ),
         "gemini_timeout_sec": int(cfg.get("deep_timeout_sec", 90)),
+        "gemini_max_retries": max(0, int(cfg.get("deep_max_retries", 1))),
     }
     thinking_level = str(cfg.get("deep_thinking_level", "medium"))
 
@@ -520,7 +522,7 @@ def _fetch_watchlist_items(db) -> List[dict]:
                 seen.add(t)
                 items.append({"ticker": t, **data})
     except Exception as exc:
-        print(f"[WARN] Could not read user_watchlists: {exc}")
+        print(f"[WARN] Could not read user_watchlists: {exc}", flush=True)
     return items
 
 
@@ -562,7 +564,7 @@ def _fetch_adhoc_price_snapshot(ticker: str) -> tuple[dict, dict]:
             }
             return snap, cand
     except Exception as exc:
-        print(f"[WARN] Ad-hoc OHLCV fetch failed for {ticker}: {exc}")
+        print(f"[WARN] Ad-hoc OHLCV fetch failed for {ticker}: {exc}", flush=True)
     return {}, {"ticker": ticker, "market": market, "signal": "MANUAL"}
 
 
@@ -616,6 +618,19 @@ def _build_context_for_ticker(
         "fundamentals": fundamentals,
         "headlines": headlines,
     }
+
+
+def _save_deep_report(run_ref, ticker: str, report: dict, saved_ids: set) -> bool:
+    """Persist one deep report immediately so a later timeout never discards finished work."""
+    try:
+        run_ref.collection("deep_reports").document(ticker).set(report)
+        run_ref.set({"deepReportTickers": sorted(set(saved_ids) | {ticker})}, merge=True)
+        saved_ids.add(ticker)
+        print(f"[FIREBASE] Saved deep_reports/{ticker} -> screener_runs/{run_ref.id}", flush=True)
+        return True
+    except Exception as exc:
+        print(f"[WARN] Firestore save failed for {ticker}: {exc}", flush=True)
+        return False
 
 
 def _load_target_run_doc(db, scan_date: str = "") -> Dict[str, Any]:
@@ -685,11 +700,23 @@ def main() -> None:
         }
 
     reports: Dict[str, dict] = {}
+    run_ref = db.collection("screener_runs").document(scan_date) if db is not None else None
+    saved_ids: set[str] = set(existing_ids)
+    deadline_sec = int(cfg.get("deep_deadline_sec", 420))
+    started_at = time.monotonic()
     for target in targets:
         t = target["ticker"]
         if not args.force and t in existing_ids:
-            print(f"[SKIP] deep_reports/{t} already exists for {scan_date} (use --force to overwrite)")
+            print(f"[SKIP] deep_reports/{t} already exists for {scan_date} (use --force to overwrite)", flush=True)
             continue
+        elapsed = time.monotonic() - started_at
+        if deadline_sec > 0 and elapsed >= deadline_sec:
+            print(
+                f"[DEADLINE] Batch budget {deadline_sec}s reached after {elapsed:.0f}s — "
+                f"stopping with {len(reports)} report(s) saved for screener_runs/{scan_date}.",
+                flush=True,
+            )
+            break
         ctx = _build_context_for_ticker(
             t,
             target["triggerSource"],
@@ -703,8 +730,11 @@ def main() -> None:
         reports[t] = rep
         print(
             f"[DEEP] {t} ({target['triggerSource']}) -> verdict={rep['verdict']} "
-            f"conf={rep['confidence']} | {rep['aiSource']}"
+            f"conf={rep['confidence']} | {rep['aiSource']}",
+            flush=True,
         )
+        if not args.dry_run and run_ref is not None:
+            _save_deep_report(run_ref, t, rep, saved_ids)
 
     if args.output_json:
         out_dir = os.path.dirname(os.path.abspath(args.output_json))
@@ -712,18 +742,23 @@ def main() -> None:
             os.makedirs(out_dir, exist_ok=True)
         with open(args.output_json, "w", encoding="utf-8") as f:
             json.dump(reports, f, ensure_ascii=False, indent=2)
-        print(f"[JSON] Wrote {len(reports)} deep reports to {args.output_json}")
+        print(f"[JSON] Wrote {len(reports)} deep reports to {args.output_json}", flush=True)
 
-    if not args.dry_run and db is not None and reports:
-        run_ref = db.collection("screener_runs").document(scan_date)
-        batch = db.batch()
-        for t, rep in reports.items():
-            doc_ref = run_ref.collection("deep_reports").document(t)
-            batch.set(doc_ref, rep)
-        all_tickers = sorted(existing_ids | set(reports.keys()))
-        batch.set(run_ref, {"deepReportTickers": all_tickers}, merge=True)
-        batch.commit()
-        print(f"[FIREBASE] Saved {len(reports)} deep_reports to screener_runs/{scan_date}.")
+    if not args.dry_run and run_ref is not None:
+        # Safety net: retry anything that failed the immediate per-ticker write.
+        pending = {t: rep for t, rep in reports.items() if t not in saved_ids}
+        if pending:
+            batch = db.batch()
+            for t, rep in pending.items():
+                batch.set(run_ref.collection("deep_reports").document(t), rep)
+            batch.set(run_ref, {"deepReportTickers": sorted(saved_ids | set(pending))}, merge=True)
+            batch.commit()
+            saved_ids |= set(pending)
+        print(
+            f"[FIREBASE] {len(saved_ids - existing_ids)} new deep_reports in screener_runs/{scan_date} "
+            f"(total {len(saved_ids)}).",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":
