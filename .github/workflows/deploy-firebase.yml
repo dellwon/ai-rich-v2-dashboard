@@ -43,7 +43,13 @@ jobs:
 
       - name: Install & Build Frontend
         if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.target != 'firestore:rules' }}
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
         run: |
+          if [ -z "$VITE_FIREBASE_API_KEY" ]; then
+            echo "ERROR: GitHub Secret VITE_FIREBASE_API_KEY is not set." >&2
+            exit 1
+          fi
           npm ci --prefix web
           npm run build --prefix web
 

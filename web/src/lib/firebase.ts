@@ -2,8 +2,15 @@ import { initializeApp } from "firebase/app";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { getFirestore } from "firebase/firestore";
 
+const apiKey = import.meta.env.VITE_FIREBASE_API_KEY;
+if (!apiKey) {
+  throw new Error(
+    "Missing VITE_FIREBASE_API_KEY. Set it in web/.env.local or GitHub Actions secret VITE_FIREBASE_API_KEY.",
+  );
+}
+
 const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "AIzaSyAI9V_tyV57gJmoKVOCse-ZNASiDqaib2c",
+  apiKey,
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "ai-rich-v2-dashboard.firebaseapp.com",
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "ai-rich-v2-dashboard",
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "ai-rich-v2-dashboard.firebasestorage.app",
